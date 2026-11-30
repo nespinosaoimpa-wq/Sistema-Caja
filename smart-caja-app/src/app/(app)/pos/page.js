@@ -90,6 +90,36 @@ export default function POSPage() {
   const [mobileTab, setMobileTab] = useState('catalog') // 'catalog' | 'ticket'
   const addToCartRef = useRef(null)
 
+  // Quick Sale Mode (Venta Rápida por Monto Libre)
+  const [posMode, setPosMode] = useState('standard') // 'standard' | 'quick_amount'
+  const [quickAmount, setQuickAmount] = useState('')
+  const [quickPaymentMethod, setQuickPaymentMethod] = useState('cash') // 'cash' | 'transfer' | 'debit' | 'credit'
+  const [quickNote, setQuickNote] = useState('')
+  const [quickSaving, setQuickSaving] = useState(false)
+  const [recentQuickSales, setRecentQuickSales] = useState([])
+  const quickAmountInputRef = useRef(null)
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && tenant?.id) {
+      const savedMode = localStorage.getItem(`smartcaja_pos_mode_${tenant.id}`)
+      if (savedMode === 'quick_amount' || savedMode === 'standard') {
+        setPosMode(savedMode)
+      }
+    }
+  }, [tenant?.id])
+
+  const handleChangePosMode = (mode) => {
+    setPosMode(mode)
+    if (typeof window !== 'undefined' && tenant?.id) {
+      localStorage.setItem(`smartcaja_pos_mode_${tenant.id}`, mode)
+    }
+    if (mode === 'quick_amount') {
+      setTimeout(() => quickAmountInputRef.current?.focus(), 60)
+    } else {
+      setTimeout(() => barcodeInputRef.current?.focus(), 60)
+    }
+  }
+
   // Loaded order states
   const [loadedOrderId, setLoadedOrderId] = useState(null)
   const [loadedOrder, setLoadedOrder] = useState(null)
@@ -1286,6 +1316,88 @@ export default function POSPage() {
     }
   }
 
+  const handleQuickSaleSubmit = async (e) => {
+    if (e) e.preventDefault()
+    if (quickSaving) return
+
+    const amount = parseFloat(String(quickAmount).replace(',', '.'))
+    if (!amount || isNaN(amount) || amount <= 0) {
+      toast.error('Ingresá un monto válido mayor a 0')
+      quickAmountInputRef.current?.focus()
+      return
+    }
+    if (!activeShift) {
+      toast.error('Debes abrir un turno de caja primero')
+      return
+    }
+
+    setQuickSaving(true)
+    try {
+      // eslint-disable-next-line react-hooks/purity
+      const ticketNumber = Date.now().toString().slice(-8)
+      const dbPaymentMethod = quickPaymentMethod === 'transfer' ? 'debit' : quickPaymentMethod
+
+      const paymentDetails = {
+        is_quick_sale: true,
+        quick_note: quickNote.trim() || null,
+        ...(quickPaymentMethod === 'transfer' ? {
+          card_brand: 'Transferencia',
+          voucher_number: 'N/A',
+          integrated: false,
+          is_transfer: true
+        } : {}),
+        ...((quickPaymentMethod === 'debit' || quickPaymentMethod === 'credit') ? {
+          card_brand: 'N/A',
+          voucher_number: 'N/A',
+          integrated: false
+        } : {})
+      }
+
+      const salePayload = {
+        tenant_id: tenant.id,
+        user_id: profile.id,
+        shift_id: activeShift.id,
+        branch_id: activeShift.branch_id || null,
+        ticket_number: ticketNumber,
+        subtotal: amount,
+        discount_type: null,
+        discount_value: 0,
+        discount_amount: 0,
+        total: amount,
+        payment_method: dbPaymentMethod,
+        status: 'completed',
+        customer_id: null,
+        payment_details: paymentDetails,
+        source: 'caja',
+        ...(quickPaymentMethod === 'cash' ? { cash_received: amount, cash_change: 0 } : {})
+      }
+
+      const { data: saleData, error: saleError } = await supabase
+        .from('sales')
+        .insert(salePayload)
+        .select()
+        .single()
+
+      if (saleError) throw saleError
+
+      toast.success(`Venta #${ticketNumber} por ${formatCurrency(amount)} registrada`)
+
+      setRecentQuickSales(prev => [{
+        ...saleData,
+        quick_payment_label: { cash: 'Efectivo', transfer: 'Transferencia', debit: 'Débito', credit: 'Crédito' }[quickPaymentMethod] || 'Efectivo',
+        cashier_name: profile?.full_name || 'Cajero'
+      }, ...prev].slice(0, 8))
+
+      setQuickAmount('')
+      setQuickNote('')
+      setTimeout(() => quickAmountInputRef.current?.focus(), 30)
+    } catch (err) {
+      toast.error(formatDatabaseError(err, 'No se pudo registrar la venta rápida'))
+    } finally {
+      setQuickSaving(false)
+    }
+  }
+
   const handleCheckout = async () => {
     if (cart.length === 0) return
     if (!activeShift) return toast.error('Debes abrir un turno de caja primero')
@@ -1544,6 +1656,378 @@ export default function POSPage() {
           }
         }
       `}</style>
+
+      {/* Top POS Mode Selector Bar */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '10px',
+        flexWrap: 'wrap',
+        marginBottom: '14px',
+        padding: '8px 12px',
+        background: 'var(--bg-surface)',
+        border: '1px solid var(--border-color)',
+        borderRadius: 'var(--radius-lg)'
+      }}>
+        <div style={{ display: 'flex', gap: '6px', flex: '1 1 auto' }}>
+          <button
+            type="button"
+            onClick={() => handleChangePosMode('standard')}
+            style={{
+              flex: '1 1 0',
+              maxWidth: '220px',
+              padding: '9px 14px',
+              borderRadius: 'var(--radius-md)',
+              border: `1px solid ${posMode === 'standard' ? 'var(--color-primary)' : 'transparent'}`,
+              background: posMode === 'standard' ? 'rgba(13, 148, 136, 0.16)' : 'rgba(255,255,255,0.03)',
+              color: posMode === 'standard' ? '#fff' : 'var(--text-secondary)',
+              fontWeight: 700,
+              fontSize: '0.8125rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '7px',
+              cursor: 'pointer',
+              transition: 'all 0.15s'
+            }}
+          >
+            <Package size={15} /> Caja por Productos
+          </button>
+          <button
+            type="button"
+            onClick={() => handleChangePosMode('quick_amount')}
+            style={{
+              flex: '1 1 0',
+              maxWidth: '220px',
+              padding: '9px 14px',
+              borderRadius: 'var(--radius-md)',
+              border: `1px solid ${posMode === 'quick_amount' ? 'var(--color-secondary)' : 'transparent'}`,
+              background: posMode === 'quick_amount' ? 'rgba(45, 212, 191, 0.15)' : 'rgba(255,255,255,0.03)',
+              color: posMode === 'quick_amount' ? 'var(--color-secondary)' : 'var(--text-secondary)',
+              fontWeight: 700,
+              fontSize: '0.8125rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '7px',
+              cursor: 'pointer',
+              transition: 'all 0.15s'
+            }}
+          >
+            <Zap size={15} /> Venta Rápida ($)
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.75rem' }}>
+          {activeShift ? (
+            <span style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '5px 10px',
+              borderRadius: '999px',
+              background: 'rgba(16, 185, 129, 0.12)',
+              border: '1px solid rgba(16, 185, 129, 0.3)',
+              color: '#34D399',
+              fontWeight: 700
+            }}>
+              <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#10B981' }} />
+              Turno: {profile?.full_name?.split(' ')[0] || 'Activo'}
+            </span>
+          ) : (
+            <a
+              href="/shifts"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '5px 10px',
+                borderRadius: '999px',
+                background: 'rgba(245, 158, 11, 0.14)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                color: '#FBBF24',
+                fontWeight: 700,
+                textDecoration: 'none'
+              }}
+            >
+              Sin turno abierto · Abrir Turno →
+            </a>
+          )}
+        </div>
+      </div>
+
+      {posMode === 'quick_amount' ? (
+        <div style={{ maxWidth: '640px', margin: '0 auto', paddingBottom: '80px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{
+            background: 'var(--bg-card)',
+            border: '1px solid rgba(45, 212, 191, 0.25)',
+            borderRadius: 'var(--radius-xl)',
+            padding: '20px',
+            boxShadow: '0 12px 32px rgba(0,0,0,0.25)'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px', gap: '8px', flexWrap: 'wrap' }}>
+              <div>
+                <h2 style={{ fontFamily: 'var(--font-headline)', fontSize: '1.35rem', fontWeight: 800, color: '#fff', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Zap size={20} style={{ color: 'var(--color-secondary)' }} /> Cobro Rápido por Monto
+                </h2>
+                <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: '4px 0 0 0' }}>
+                  Escribí el total vendido y presioná <strong>Enter</strong>. Podés detallar los productos después en <strong>Ventas</strong>.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleQuickSaleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {/* Giant Amount Input */}
+              <div style={{
+                position: 'relative',
+                background: 'var(--bg-base)',
+                border: '2px solid rgba(45, 212, 191, 0.4)',
+                borderRadius: 'var(--radius-lg)',
+                display: 'flex',
+                alignItems: 'center',
+                padding: '8px 16px'
+              }}>
+                <span style={{ fontSize: '2.25rem', fontWeight: 800, color: 'var(--color-secondary)', marginRight: '10px', userSelect: 'none' }}>$</span>
+                <input
+                  ref={quickAmountInputRef}
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={quickAmount}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/[^0-9.,]/g, '')
+                    setQuickAmount(cleaned)
+                  }}
+                  autoFocus
+                  style={{
+                    width: '100%',
+                    background: 'transparent',
+                    border: 'none',
+                    outline: 'none',
+                    color: '#fff',
+                    fontSize: '2.5rem',
+                    fontWeight: 800,
+                    fontFamily: 'var(--font-headline)',
+                    letterSpacing: '-0.02em'
+                  }}
+                />
+                {quickAmount && (
+                  <button
+                    type="button"
+                    onClick={() => { setQuickAmount(''); quickAmountInputRef.current?.focus() }}
+                    style={{
+                      background: 'rgba(255,255,255,0.08)',
+                      border: 'none',
+                      color: 'var(--text-muted)',
+                      borderRadius: '8px',
+                      padding: '6px 10px',
+                      fontSize: '0.75rem',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Borrar
+                  </button>
+                )}
+              </div>
+
+              {/* Quick Increment Chips */}
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {[500, 1000, 2000, 5000, 10000].map(val => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => {
+                      const current = parseFloat(String(quickAmount).replace(',', '.')) || 0
+                      setQuickAmount(String(current + val))
+                      quickAmountInputRef.current?.focus()
+                    }}
+                    style={{
+                      flex: '1 1 auto',
+                      padding: '8px 10px',
+                      borderRadius: 'var(--radius-md)',
+                      background: 'rgba(255,255,255,0.04)',
+                      border: '1px solid var(--border-color)',
+                      color: 'var(--text-primary)',
+                      fontSize: '0.8125rem',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    +${val.toLocaleString('es-AR')}
+                  </button>
+                ))}
+              </div>
+
+              {/* 1-Tap Payment Method */}
+              <div>
+                <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '6px' }}>
+                  Medio de Pago
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '8px' }}>
+                  {[
+                    { id: 'cash', label: 'Efectivo', icon: Banknote },
+                    { id: 'transfer', label: 'Transferencia', icon: Landmark },
+                    { id: 'debit', label: 'Débito', icon: CreditCard },
+                    { id: 'credit', label: 'Crédito', icon: CreditCard }
+                  ].map(pm => {
+                    const Icon = pm.icon
+                    const active = quickPaymentMethod === pm.id
+                    return (
+                      <button
+                        key={pm.id}
+                        type="button"
+                        onClick={() => {
+                          setQuickPaymentMethod(pm.id)
+                          quickAmountInputRef.current?.focus()
+                        }}
+                        style={{
+                          padding: '10px 8px',
+                          borderRadius: 'var(--radius-md)',
+                          background: active ? 'rgba(45, 212, 191, 0.14)' : 'var(--bg-surface)',
+                          border: `1px solid ${active ? 'var(--color-secondary)' : 'var(--border-color)'}`,
+                          color: active ? 'var(--color-secondary)' : 'var(--text-secondary)',
+                          fontWeight: 700,
+                          fontSize: '0.8125rem',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '6px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <Icon size={15} /> {pm.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* Optional Short Note */}
+              <input
+                type="text"
+                className="form-input"
+                placeholder="Nota rápida opcional (ej: Bolsón papa y cebolla, Varios...)"
+                value={quickNote}
+                onChange={(e) => setQuickNote(e.target.value)}
+                style={{ background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: '#fff', fontSize: '0.875rem' }}
+              />
+
+              {/* Submit Button */}
+              <button
+                type="submit"
+                disabled={quickSaving || !activeShift}
+                style={{
+                  width: '100%',
+                  padding: '16px',
+                  borderRadius: 'var(--radius-lg)',
+                  background: (!activeShift || quickSaving) ? 'var(--bg-surface)' : 'linear-gradient(135deg, var(--color-primary), var(--color-secondary))',
+                  color: (!activeShift || quickSaving) ? 'var(--text-muted)' : '#000',
+                  border: 'none',
+                  fontSize: '1.125rem',
+                  fontWeight: 800,
+                  cursor: (!activeShift || quickSaving) ? 'not-allowed' : 'pointer',
+                  boxShadow: (!activeShift || quickSaving) ? 'none' : '0 8px 24px rgba(45, 212, 191, 0.35)'
+                }}
+              >
+                {!activeShift
+                  ? 'Abrí un turno para cobrar'
+                  : quickSaving
+                    ? 'Registrando...'
+                    : `Cobrar ${parseFloat(String(quickAmount).replace(',', '.')) > 0 ? formatCurrency(parseFloat(String(quickAmount).replace(',', '.'))) : ''} (Enter) →`}
+              </button>
+            </form>
+          </div>
+
+          {/* Recent Quick Sales Feed */}
+          {recentQuickSales.length > 0 && (
+            <div style={{
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-color)',
+              borderRadius: 'var(--radius-xl)',
+              padding: '16px'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+                <span style={{ fontSize: '0.8125rem', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  Últimas Ventas Rápidas ({recentQuickSales.length})
+                </span>
+                <a href="/sales" style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--color-secondary)', textDecoration: 'none' }}>
+                  Editar / Detallar en Ventas →
+                </a>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {recentQuickSales.map(qs => (
+                  <div key={qs.id} style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                    padding: '10px 12px',
+                    background: 'var(--bg-card)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: 'var(--radius-md)'
+                  }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--color-primary)', fontSize: '0.85rem' }}>
+                          #{qs.ticket_number}
+                        </span>
+                        <span style={{ fontSize: '0.7rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.06)', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                          {qs.quick_payment_label}
+                        </span>
+                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                          · {qs.cashier_name}
+                        </span>
+                      </div>
+                      {qs.payment_details?.quick_note && (
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px' }} className="truncate">
+                          {qs.payment_details.quick_note}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+                      <span style={{ fontWeight: 800, color: 'var(--color-secondary)', fontSize: '1rem' }}>
+                        {formatCurrency(qs.total)}
+                      </span>
+                      <button
+                        type="button"
+                        title="Ver / Imprimir Ticket"
+                        onClick={() => {
+                          setReceiptData({
+                            ticket_number: qs.ticket_number,
+                            date: formatDateTime(qs.created_at),
+                            items: [{ name: qs.payment_details?.quick_note || 'Venta Rápida (Monto Libre)', qty: 1, sale_price: qs.total, subtotal: qs.total }],
+                            subtotal: qs.total,
+                            discount: 0,
+                            total: qs.total,
+                            payment_method: qs.quick_payment_label,
+                            cashier: qs.cashier_name
+                          })
+                          setShowReceipt(true)
+                        }}
+                        style={{
+                          background: 'rgba(255,255,255,0.05)',
+                          border: '1px solid var(--border-color)',
+                          borderRadius: '6px',
+                          padding: '6px',
+                          color: 'var(--text-secondary)',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center'
+                        }}
+                      >
+                        <Printer size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+      <>
       <div ref={posContainerRef} className="pos-container" data-mobile-tab={mobileTab}>
         
         {/* LEFT SIDE - Search, Cart Table, & Optional Catalog */}
@@ -2558,6 +3042,8 @@ export default function POSPage() {
             Cobrar <ChevronRight size={16} />
           </button>
         </div>
+      )}
+      </>
       )}
 
       {/* Receipt Modal (Unchanged structurally, kept dark theme compatible) */}

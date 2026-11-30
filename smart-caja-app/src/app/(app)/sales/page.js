@@ -3,13 +3,15 @@
 import { useState, useEffect, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useAuth } from '@/lib/hooks/useAuth'
+import { useToast } from '@/lib/hooks/useToast'
 import { formatCurrency, formatDateTime, PAYMENT_METHOD_LABELS, getPaymentMethodLabel } from '@/lib/utils/formatters'
-import { Receipt, Download, Search, Inbox, RefreshCw } from 'lucide-react'
+import { Receipt, Download, Search, Inbox, RefreshCw, Edit, Plus, Trash2, Check, X, Zap } from 'lucide-react'
 
 const PAGE_SIZE = 20
 
 export default function SalesPage() {
   const { tenant, profile } = useAuth()
+  const toast = useToast()
   const supabase = createClient()
   const [sales, setSales] = useState([])
   const [loading, setLoading] = useState(true)
@@ -18,6 +20,7 @@ export default function SalesPage() {
   const [searchTerm, setSearchTerm] = useState('')
   const [dateFilter, setDateFilter] = useState('all') // all, today, this_week, this_month
   const [paymentFilter, setPaymentFilter] = useState('all')
+  const [quickSaleFilter, setQuickSaleFilter] = useState('all') // 'all' | 'pending_detail'
 
   // Branch states
   const [branches, setBranches] = useState([])
@@ -122,10 +125,192 @@ export default function SalesPage() {
       }
     }
     
-    return matchesSearch && matchesPayment && matchesDate && matchesBranch
+    // Quick sale filter
+    const isPendingDetail = (sale.payment_details?.is_quick_sale || (sale.sale_items?.length || 0) === 0) && (!sale.sale_items || sale.sale_items.length === 0)
+    const matchesQuickFilter = quickSaleFilter === 'all' || isPendingDetail
+
+    return matchesSearch && matchesPayment && matchesDate && matchesBranch && matchesQuickFilter
   })
 
   const [selectedSale, setSelectedSale] = useState(null)
+
+  // Ticket Item Editor states (detallar productos en ventas rápidas o editar ticket)
+  const [editingSale, setEditingSale] = useState(null)
+  const [editingItems, setEditingItems] = useState([])
+  const [editorProducts, setEditorProducts] = useState([])
+  const [editorProductsLoaded, setEditorProductsLoaded] = useState(false)
+  const [editorSearch, setEditorSearch] = useState('')
+  const [deductStockOnEdit, setDeductStockOnEdit] = useState(true)
+  const [updateTotalOnEdit, setUpdateTotalOnEdit] = useState(false)
+  const [savingEditedSale, setSavingEditedSale] = useState(false)
+
+  const openEditItemsModal = async (sale) => {
+    setEditingSale(sale)
+    setEditingItems((sale.sale_items || []).map(item => ({
+      product_id: item.product_id,
+      product_name: item.product_name,
+      quantity: Number(item.quantity) || 1,
+      unit_price: Number(item.unit_price) || 0,
+      cost_price: Number(item.cost_price) || 0,
+      subtotal: Number(item.subtotal) || 0,
+      variant_id: item.variant_id || null
+    })))
+    setEditorSearch('')
+    setDeductStockOnEdit(true)
+    setUpdateTotalOnEdit(false)
+
+    if (!editorProductsLoaded && tenant?.id) {
+      const { data } = await supabase
+        .from('products')
+        .select('id, name, sale_price, cost_price, stock_quantity, control_stock, barcode, reference_code, unit_type')
+        .eq('tenant_id', tenant.id)
+        .eq('is_active', true)
+        .order('name')
+      if (data) {
+        setEditorProducts(data)
+        setEditorProductsLoaded(true)
+      }
+    }
+  }
+
+  const addProductToEditor = (product) => {
+    setEditingItems(prev => {
+      const idx = prev.findIndex(i => i.product_id === product.id && !i.variant_id)
+      if (idx >= 0) {
+        return prev.map((item, i) => {
+          if (i !== idx) return item
+          const newQty = Number(item.quantity) + 1
+          return { ...item, quantity: newQty, subtotal: newQty * item.unit_price }
+        })
+      }
+      return [...prev, {
+        product_id: product.id,
+        product_name: product.name,
+        quantity: 1,
+        unit_price: Number(product.sale_price) || 0,
+        cost_price: Number(product.cost_price) || 0,
+        subtotal: Number(product.sale_price) || 0,
+        variant_id: null
+      }]
+    })
+    setEditorSearch('')
+  }
+
+  const updateEditorItemQty = (index, rawVal) => {
+    const cleaned = String(rawVal).replace(',', '.')
+    const qty = parseFloat(cleaned)
+    setEditingItems(prev => prev.map((item, i) => {
+      if (i !== index) return item
+      const safeQty = isNaN(qty) || qty < 0 ? 0 : qty
+      return { ...item, quantity: safeQty, subtotal: safeQty * item.unit_price }
+    }))
+  }
+
+  const removeEditorItem = (index) => {
+    setEditingItems(prev => prev.filter((_, i) => i !== index))
+  }
+
+  const editedItemsTotal = editingItems.reduce((sum, item) => sum + (Number(item.subtotal) || 0), 0)
+
+  const handleSaveEditedItems = async () => {
+    if (!editingSale || savingEditedSale) return
+    const validItems = editingItems.filter(i => Number(i.quantity) > 0)
+
+    setSavingEditedSale(true)
+    try {
+      // 1. Replace sale_items for this sale
+      const { error: delError } = await supabase
+        .from('sale_items')
+        .delete()
+        .eq('sale_id', editingSale.id)
+        .eq('tenant_id', tenant.id)
+      if (delError) throw delError
+
+      let insertedItems = []
+      if (validItems.length > 0) {
+        const rowsToInsert = validItems.map(item => ({
+          sale_id: editingSale.id,
+          tenant_id: tenant.id,
+          product_id: item.product_id,
+          product_name: item.product_name,
+          quantity: Number(item.quantity),
+          unit_price: Number(item.unit_price),
+          cost_price: Number(item.cost_price) || 0,
+          subtotal: Number(item.quantity) * Number(item.unit_price),
+          variant_id: item.variant_id || null
+        }))
+        const { data: insData, error: insError } = await supabase
+          .from('sale_items')
+          .insert(rowsToInsert)
+          .select()
+        if (insError) throw insError
+        insertedItems = insData || rowsToInsert
+      }
+
+      // 2. Optionally adjust inventory stock based on net quantity delta
+      if (deductStockOnEdit) {
+        const oldQtyByProd = {}
+        ;(editingSale.sale_items || []).forEach(oi => {
+          if (oi.product_id) {
+            oldQtyByProd[oi.product_id] = (oldQtyByProd[oi.product_id] || 0) + (Number(oi.quantity) || 0)
+          }
+        })
+        const newQtyByProd = {}
+        validItems.forEach(ni => {
+          if (ni.product_id) {
+            newQtyByProd[ni.product_id] = (newQtyByProd[ni.product_id] || 0) + (Number(ni.quantity) || 0)
+          }
+        })
+        const allProdIds = new Set([...Object.keys(oldQtyByProd), ...Object.keys(newQtyByProd)])
+        for (const pid of allProdIds) {
+          const delta = (newQtyByProd[pid] || 0) - (oldQtyByProd[pid] || 0)
+          if (delta === 0) continue
+          const prod = editorProducts.find(p => p.id === pid)
+          if (prod && prod.control_stock !== false) {
+            const nextStock = Math.max(0, (Number(prod.stock_quantity) || 0) - delta)
+            await supabase
+              .from('products')
+              .update({ stock_quantity: nextStock })
+              .eq('id', pid)
+              .eq('tenant_id', tenant.id)
+            setEditorProducts(prev => prev.map(p => p.id === pid ? { ...p, stock_quantity: nextStock } : p))
+          }
+        }
+      }
+
+      // 3. Update sales metadata (and total if requested)
+      const updatedPaymentDetails = {
+        ...(editingSale.payment_details || {}),
+        is_quick_sale_detailed: validItems.length > 0
+      }
+      const saleUpdate = { payment_details: updatedPaymentDetails }
+      if (updateTotalOnEdit) {
+        saleUpdate.total = editedItemsTotal
+        saleUpdate.subtotal = editedItemsTotal
+      }
+
+      const { error: updError } = await supabase
+        .from('sales')
+        .update(saleUpdate)
+        .eq('id', editingSale.id)
+        .eq('tenant_id', tenant.id)
+      if (updError) throw updError
+
+      const updatedSaleObj = {
+        ...editingSale,
+        ...saleUpdate,
+        sale_items: insertedItems
+      }
+      setSales(prev => prev.map(s => s.id === editingSale.id ? updatedSaleObj : s))
+      setSelectedSale(updatedSaleObj)
+      setEditingSale(null)
+      toast.success('Productos del ticket actualizados')
+    } catch (err) {
+      toast.error(err?.message || 'Error al guardar el detalle del ticket')
+    } finally {
+      setSavingEditedSale(false)
+    }
+  }
 
   const printTicket = (sale) => {
     setSelectedSale(sale)
@@ -355,6 +540,15 @@ export default function SalesPage() {
                 <option key={key} value={key}>{label}</option>
               ))}
             </select>
+            <select
+              className="form-select"
+              style={{ width: 'auto', minWidth: '170px' }}
+              value={quickSaleFilter}
+              onChange={e => setQuickSaleFilter(e.target.value)}
+            >
+              <option value="all">Todos los tickets</option>
+              <option value="pending_detail">Solo sin detallar</option>
+            </select>
 
             {/* Branch selector */}
             {tenant?.subscription_plan === 'enterprise' && !profile?.branch_id && (
@@ -484,8 +678,18 @@ export default function SalesPage() {
                   onClick={() => printTicket(sale)}
                 >
                   <div className="sales-mobile-top">
-                    <div style={{ fontFamily: 'monospace', fontSize: '0.9rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700 }}>
+                    <div style={{ fontFamily: 'monospace', fontSize: '0.9rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, flexWrap: 'wrap' }}>
                       #{sale.ticket_number}
+                      {(sale.payment_details?.is_quick_sale && (!sale.sale_items || sale.sale_items.length === 0)) && (
+                        <span style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#FBBF24', border: '1px solid rgba(245, 158, 11, 0.35)', borderRadius: '4px', fontSize: '0.625rem', fontWeight: 700, padding: '1px 6px', fontFamily: 'var(--font-body)' }}>
+                          SIN DETALLAR
+                        </span>
+                      )}
+                      {sale.payment_details?.is_quick_sale_detailed && (
+                        <span style={{ background: 'rgba(45, 212, 191, 0.12)', color: 'var(--color-secondary)', border: '1px solid rgba(45, 212, 191, 0.3)', borderRadius: '4px', fontSize: '0.625rem', fontWeight: 700, padding: '1px 6px', fontFamily: 'var(--font-body)' }}>
+                          DETALLADA
+                        </span>
+                      )}
                       {sale.exchange_items && sale.exchange_items.length > 0 && (
                         <span style={{ background: 'rgba(239,68,68,0.15)', color: 'var(--color-error)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: '4px', fontSize: '0.6rem', fontWeight: 700, padding: '1px 5px' }}>CAMBIO</span>
                       )}
@@ -584,12 +788,22 @@ export default function SalesPage() {
             </div>
 
             <div style={{ marginBottom: 'var(--space-4)', minHeight: '60px' }}>
-              {selectedSale.sale_items?.map((item, idx) => (
-                <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '0.875rem' }}>
-                  <div>{item.quantity}× {item.product_name}</div>
-                  <div style={{ fontWeight: 600 }}>{formatCurrency(item.subtotal)}</div>
+              {(!selectedSale.sale_items || selectedSale.sale_items.length === 0) ? (
+                <div style={{ padding: '12px', background: '#fffbeb', border: '1px dashed #f59e0b', borderRadius: '6px', textAlign: 'center', fontSize: '0.8125rem', color: '#92400e' }}>
+                  <strong>Venta rápida por monto libre</strong>
+                  {selectedSale.payment_details?.quick_note && (
+                    <div style={{ marginTop: '4px', color: '#78350f' }}>Nota: {selectedSale.payment_details.quick_note}</div>
+                  )}
+                  <div style={{ marginTop: '4px', fontSize: '0.72rem' }}>Podés agregar los productos debajo cuando tengas tiempo.</div>
                 </div>
-              ))}
+              ) : (
+                selectedSale.sale_items.map((item, idx) => (
+                  <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '0.875rem' }}>
+                    <div>{item.quantity}× {item.product_name}</div>
+                    <div style={{ fontWeight: 600 }}>{formatCurrency(item.subtotal)}</div>
+                  </div>
+                ))
+              )}
             </div>
 
             {/* Exchange/Return section in modal */}
@@ -671,12 +885,249 @@ export default function SalesPage() {
               TICKET NO FISCAL<br/>DOCUMENTO NO VÁLIDO COMO FACTURA
             </div>
 
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button onClick={() => setSelectedSale(null)} style={{ flex: 1, padding: '10px', background: '#f0f0f0', border: 'none', borderRadius: '4px', fontWeight: 600, cursor: 'pointer' }}>
-                Cerrar
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => openEditItemsModal(selectedSale)}
+                style={{
+                  width: '100%',
+                  padding: '10px',
+                  background: '#0f172a',
+                  color: '#2dd4bf',
+                  border: '1px solid #0d9488',
+                  borderRadius: '6px',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px'
+                }}
+              >
+                <Edit size={15} /> {(!selectedSale.sale_items || selectedSale.sale_items.length === 0) ? 'Detallar Productos de este Ticket' : 'Editar Productos del Ticket'}
               </button>
-              <button onClick={() => handlePrintReceipt(selectedSale)} style={{ flex: 1, padding: '10px', background: 'var(--color-primary)', color: '#fff', border: 'none', borderRadius: '4px', fontWeight: 600, cursor: 'pointer' }}>
-                Imprimir
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button onClick={() => setSelectedSale(null)} style={{ flex: 1, padding: '10px', background: '#f0f0f0', border: 'none', borderRadius: '4px', fontWeight: 600, cursor: 'pointer' }}>
+                  Cerrar
+                </button>
+                <button onClick={() => handlePrintReceipt(selectedSale)} style={{ flex: 1, padding: '10px', background: 'var(--color-primary)', color: '#fff', border: 'none', borderRadius: '4px', fontWeight: 600, cursor: 'pointer' }}>
+                  Imprimir
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Ticket Product Editor Modal */}
+      {editingSale && (
+        <div style={{
+          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+          background: 'rgba(0,0,0,0.85)', backdropFilter: 'blur(6px)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          zIndex: 10000, padding: '16px'
+        }} onClick={() => !savingEditedSale && setEditingSale(null)}>
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-color)',
+              borderRadius: 'var(--radius-xl)',
+              width: '100%',
+              maxWidth: '580px',
+              maxHeight: '90vh',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxShadow: '0 25px 50px rgba(0,0,0,0.6)'
+            }}
+          >
+            {/* Editor Header */}
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#fff', fontFamily: 'var(--font-headline)' }}>
+                  Detallar Productos · Ticket #{editingSale.ticket_number}
+                </h3>
+                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                  {formatDateTime(editingSale.created_at)} {editingSale.profiles?.full_name ? `· ${editingSale.profiles.full_name}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !savingEditedSale && setEditingSale(null)}
+                style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '4px' }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {/* Editor Body */}
+            <div style={{ padding: '16px 20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px', flex: 1 }}>
+              {/* Totals comparison */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-md)', background: 'var(--bg-surface)', border: '1px solid var(--border-color)' }}>
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700 }}>Cobrado Original</div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#fff', marginTop: '2px' }}>{formatCurrency(editingSale.total)}</div>
+                </div>
+                <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-md)', background: 'var(--bg-surface)', border: '1px solid rgba(45, 212, 191, 0.3)' }}>
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700 }}>Suma Detallada</div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--color-secondary)', marginTop: '2px' }}>{formatCurrency(editedItemsTotal)}</div>
+                </div>
+              </div>
+
+              {/* Search products */}
+              <div style={{ position: 'relative' }}>
+                <div className="form-input-icon">
+                  <span className="input-icon" style={{ display: 'flex', alignItems: 'center' }}><Search size={15} /></span>
+                  <input
+                    className="form-input"
+                    placeholder="Buscar producto para agregar al ticket (nombre o código)..."
+                    value={editorSearch}
+                    onChange={e => setEditorSearch(e.target.value)}
+                    style={{ background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: '#fff' }}
+                  />
+                </div>
+                {editorSearch.trim() !== '' && (
+                  <div style={{
+                    position: 'absolute', top: '100%', left: 0, right: 0, marginTop: '4px',
+                    background: 'var(--bg-surface)', border: '1px solid var(--border-color)',
+                    borderRadius: 'var(--radius-md)', maxHeight: '220px', overflowY: 'auto', zIndex: 20,
+                    boxShadow: '0 10px 30px rgba(0,0,0,0.5)'
+                  }}>
+                    {editorProducts
+                      .filter(p => {
+                        const q = editorSearch.toLowerCase()
+                        return p.name?.toLowerCase().includes(q) || p.barcode?.toLowerCase().includes(q) || p.reference_code?.toLowerCase().includes(q)
+                      })
+                      .slice(0, 8)
+                      .map(prod => (
+                        <div
+                          key={prod.id}
+                          onClick={() => addProductToEditor(prod)}
+                          style={{
+                            padding: '10px 12px',
+                            borderBottom: '1px solid var(--border-color)',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontWeight: 600, color: '#fff', fontSize: '0.875rem' }}>{prod.name}</div>
+                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                              {prod.control_stock !== false ? `Stock: ${prod.stock_quantity}` : 'Sin control de stock'}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span style={{ fontWeight: 700, color: 'var(--color-secondary)' }}>{formatCurrency(prod.sale_price)}</span>
+                            <Plus size={16} style={{ color: 'var(--color-secondary)' }} />
+                          </div>
+                        </div>
+                      ))}
+                    {editorProducts.filter(p => {
+                      const q = editorSearch.toLowerCase()
+                      return p.name?.toLowerCase().includes(q) || p.barcode?.toLowerCase().includes(q) || p.reference_code?.toLowerCase().includes(q)
+                    }).length === 0 && (
+                      <div style={{ padding: '12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.8125rem' }}>
+                        No se encontraron productos
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Current items list */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {editingItems.length === 0 ? (
+                  <div style={{ padding: '20px', textAlign: 'center', color: 'var(--text-muted)', background: 'var(--bg-surface)', borderRadius: 'var(--radius-md)', border: '1px dashed var(--border-color)', fontSize: '0.85rem' }}>
+                    Todavía no agregaste productos a este ticket. Buscá arriba para ir cargándolos.
+                  </div>
+                ) : (
+                  editingItems.map((item, idx) => (
+                    <div key={`${item.product_id || item.product_name}-${idx}`} style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 'var(--radius-md)',
+                      flexWrap: 'wrap'
+                    }}>
+                      <div style={{ flex: '1 1 160px', minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, color: '#fff', fontSize: '0.875rem' }} className="truncate">{item.product_name}</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Unit: {formatCurrency(item.unit_price)}</div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={item.quantity}
+                          onChange={e => updateEditorItemQty(idx, e.target.value)}
+                          style={{
+                            width: '72px',
+                            padding: '6px 8px',
+                            textAlign: 'center',
+                            background: 'var(--bg-base)',
+                            border: '1px solid var(--border-color)',
+                            borderRadius: '6px',
+                            color: '#fff',
+                            fontWeight: 700,
+                            fontSize: '0.875rem'
+                          }}
+                        />
+                        <div style={{ minWidth: '80px', textAlign: 'right', fontWeight: 700, color: 'var(--color-secondary)', fontSize: '0.9rem' }}>
+                          {formatCurrency(item.subtotal)}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeEditorItem(idx)}
+                          style={{ background: 'transparent', border: 'none', color: 'var(--color-error)', cursor: 'pointer', padding: '4px' }}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Options */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px 12px', background: 'rgba(255,255,255,0.03)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-color)' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.8125rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={deductStockOnEdit} onChange={e => setDeductStockOnEdit(e.target.checked)} />
+                  Descontar del stock los productos agregados
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.8125rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={updateTotalOnEdit} onChange={e => setUpdateTotalOnEdit(e.target.checked)} />
+                  Actualizar el total del ticket a {formatCurrency(editedItemsTotal)} (por defecto mantiene {formatCurrency(editingSale.total)})
+                </label>
+              </div>
+            </div>
+
+            {/* Editor Footer */}
+            <div style={{ padding: '14px 20px', borderTop: '1px solid var(--border-color)', display: 'flex', gap: '10px' }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ flex: 1 }}
+                disabled={savingEditedSale}
+                onClick={() => setEditingSale(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ flex: 2, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                disabled={savingEditedSale}
+                onClick={handleSaveEditedItems}
+              >
+                <Check size={16} /> {savingEditedSale ? 'Guardando...' : 'Guardar Detalle'}
               </button>
             </div>
           </div>
