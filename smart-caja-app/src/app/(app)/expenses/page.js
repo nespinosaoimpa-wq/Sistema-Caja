@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useAuth } from '@/lib/hooks/useAuth'
 import { formatCurrency, formatDateTime } from '@/lib/utils/formatters'
+import { insertExpenseMovement, isShiftNotNullError, parseCashMovement } from '@/lib/utils/cashMovements'
 import { useToast } from '@/lib/hooks/useToast'
 import { Banknote, CreditCard, ArrowLeftRight, Calendar, Plus, Filter, TrendingDown, ClipboardList } from 'lucide-react'
 
@@ -49,17 +50,22 @@ export default function ExpensesPage() {
     if (!tenant?.id) return
     setLoading(true)
     try {
-      // 1. Fetch active shift (if any)
-      const { data: shiftData, error: shiftErr } = await supabase
-        .from('shifts')
-        .select('*')
-        .eq('tenant_id', tenant.id)
-        .eq('status', 'open')
-        .eq('user_id', profile.id)
-        .maybeSingle()
+      // 1. Fetch active shift (if user profile is loaded)
+      if (profile?.id) {
+        const { data: shiftRows, error: shiftErr } = await supabase
+          .from('shifts')
+          .select('*')
+          .eq('tenant_id', tenant.id)
+          .eq('status', 'open')
+          .eq('user_id', profile.id)
+          .order('opened_at', { ascending: false })
+          .limit(1)
 
-      if (shiftErr) console.error('Error fetching shift:', shiftErr)
-      setActiveShift(shiftData || null)
+        if (shiftErr) console.error('Error fetching shift:', shiftErr)
+        setActiveShift(shiftRows?.[0] || null)
+      } else {
+        setActiveShift(null)
+      }
 
       // 2. Fetch cash movements of type 'expense'
       const { data: movements, error: movementsErr } = await supabase
@@ -73,7 +79,7 @@ export default function ExpensesPage() {
         .order('created_at', { ascending: false })
 
       if (movementsErr) throw movementsErr
-      setExpenses(movements || [])
+      setExpenses((movements || []).map(parseCashMovement))
     } catch (err) {
       console.error('[loadData] Error:', err)
       toast.error('Error al cargar gastos: ' + err.message)
@@ -86,11 +92,11 @@ export default function ExpensesPage() {
     if (tenant?.id) {
       loadData()
     }
-  }, [tenant?.id, loadData])
+  }, [tenant?.id, profile?.id, loadData])
 
   const handleRegisterExpense = async (e) => {
     e.preventDefault()
-    const expAmount = parseFloat(amount)
+    const expAmount = parseFloat(String(amount).replace(',', '.'))
     if (isNaN(expAmount) || expAmount <= 0) {
       toast.warning('Ingresá un monto de gasto válido mayor a 0')
       return
@@ -108,29 +114,23 @@ export default function ExpensesPage() {
 
     setSubmitting(true)
     try {
-      const payload = {
-        tenant_id: tenant.id,
-        shift_id: paymentMethod === 'cash' ? activeShift.id : null,
-        type: 'expense',
+      const parsedDate = customDate ? new Date(customDate) : null
+      const createdAt = parsedDate && !isNaN(parsedDate.getTime()) ? parsedDate.toISOString() : undefined
+
+      const { error } = await insertExpenseMovement(supabase, {
+        tenantId: tenant.id,
+        activeShiftId: activeShift?.id || null,
         amount: expAmount,
-        reason: reason.trim(),
+        reason,
         category,
-        payment_method: paymentMethod,
-        user_id: profile?.id || null
-      }
-
-      if (customDate) {
-        payload.created_at = new Date(customDate).toISOString()
-      }
-
-      const { error } = await supabase
-        .from('cash_movements')
-        .insert(payload)
+        paymentMethod,
+        userId: profile?.id || null,
+        createdAt,
+      })
 
       if (error) {
-        // Safe check if shift_id null fails due to migration not run
-        if (error.message?.includes('null value in column "shift_id"')) {
-          throw new Error('La base de datos requiere asociar el gasto a un turno abierto. Por favor, cambia el medio de pago a Efectivo de Caja o abre una caja registradora primero (alternativamente, aplica la migración SQL 014 en Supabase).')
+        if (isShiftNotNullError(error)) {
+          throw new Error('Tu base de datos requiere una caja abierta para registrar gastos. Abrí un turno de caja o ejecutá la migración SQL 014 en Supabase.')
         }
         throw error
       }

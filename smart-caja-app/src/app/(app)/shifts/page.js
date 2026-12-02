@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useAuth } from '@/lib/hooks/useAuth'
 import { formatCurrency, formatDateTime } from '@/lib/utils/formatters'
+import { parseCashMovement } from '@/lib/utils/cashMovements'
 import { useToast } from '@/lib/hooks/useToast'
 import { Clock, Plus, Banknote, CheckCircle2, Lock, Unlock, Calculator, AlertCircle } from 'lucide-react'
 
@@ -119,7 +120,7 @@ export default function ShiftsPage() {
           .eq('shift_id', open.id)
         
         if (movements) {
-          setShiftMovements(movements)
+          setShiftMovements(movements.map(parseCashMovement))
         }
       } else {
         setShiftSales([])

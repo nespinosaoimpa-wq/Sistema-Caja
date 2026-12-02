@@ -10,3 +10,6 @@ ALTER TABLE cash_movements ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL
 -- 3. Add index for performance on created_at and category
 CREATE INDEX IF NOT EXISTS idx_cash_movements_created_at ON cash_movements(created_at);
 CREATE INDEX IF NOT EXISTS idx_cash_movements_category ON cash_movements(category);
+
+-- 4. Refresh PostgREST schema cache
+NOTIFY pgrst, 'reload schema';

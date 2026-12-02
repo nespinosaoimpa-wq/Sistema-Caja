@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { useAuth } from '@/lib/hooks/useAuth'
 import { formatCurrency, formatDateTime } from '@/lib/utils/formatters'
+import { parseCashMovement } from '@/lib/utils/cashMovements'
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import { 
   Bell, Plus, Rocket, MessageSquare, Check, ShoppingCart, 
@@ -147,13 +148,15 @@ export default function DashboardPage() {
         .order('total_purchases', { ascending: false })
         .limit(5)
 
-      // 8. Expenses
-      const { data: expensesData } = await supabase
+      // 8. Expenses (wildcard select avoids 42703 errors when optional columns from migration 014 are missing)
+      const { data: rawExpensesData, error: expensesErr } = await supabase
         .from('cash_movements')
-        .select('amount, category, reason, created_at, shift_id, user_id, shifts:shift_id(branch_id)')
+        .select('*, shifts:shift_id(branch_id)')
         .eq('tenant_id', tenant.id)
         .eq('type', 'expense')
         .gte('created_at', sixtyDaysAgo.toISOString())
+      if (expensesErr) console.warn('[Dashboard] Expenses fetch warning:', expensesErr.message)
+      const expensesData = (rawExpensesData || []).map(parseCashMovement)
 
       // 9. Waste movements (adjustments with [DESPERDICIO] prefix)
       const { data: wasteData } = await supabase
@@ -395,6 +398,9 @@ export default function DashboardPage() {
       const shiftSales = branchFilteredSales.filter(s => s.shift_id === sh.id)
       const shiftTotal = shiftSales.reduce((sum, s) => sum + Number(s.total || 0), 0)
       const shiftCash = shiftSales.filter(s => s.payment_method === 'cash').reduce((sum, s) => sum + Number(s.total || 0), 0)
+      const shiftCashExpenses = (rawData.expensesData || [])
+        .filter(e => e.shift_id === sh.id && e.payment_method === 'cash')
+        .reduce((sum, e) => sum + Number(e.amount || 0), 0)
       return {
         id: sh.id,
         user_id: sh.user_id,
@@ -404,7 +410,8 @@ export default function DashboardPage() {
         openingCash: Number(sh.opening_cash || 0),
         shiftTotal,
         shiftCash,
-        expectedCash: Number(sh.opening_cash || 0) + shiftCash
+        shiftCashExpenses,
+        expectedCash: Number(sh.opening_cash || 0) + shiftCash - shiftCashExpenses
       }
     })
 
@@ -1229,6 +1236,12 @@ export default function DashboardPage() {
                       <span>Efectivo cobrado en turno:</span>
                       <strong style={{ color: 'var(--color-secondary)' }}>+{formatCurrency(shift.shiftCash)}</strong>
                     </div>
+                    {shift.shiftCashExpenses > 0 && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem' }}>
+                        <span>Gastos pagados desde caja:</span>
+                        <strong style={{ color: 'var(--color-tertiary, #f59e0b)' }}>-{formatCurrency(shift.shiftCashExpenses)}</strong>
+                      </div>
+                    )}
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.875rem', fontWeight: 800, marginTop: '2px', color: '#38bdf8' }}>
                       <span>Efectivo esperado en cajón:</span>
                       <span>{formatCurrency(shift.expectedCash)}</span>

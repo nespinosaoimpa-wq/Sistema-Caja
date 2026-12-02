@@ -1,7 +1,6 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { useToast } from '@/lib/hooks/useToast'
@@ -9,7 +8,6 @@ import { Mail, Lock, AlertTriangle, ArrowRight } from 'lucide-react'
 import BrandLogo from '@/components/ui/BrandLogo'
 
 export default function LoginPage() {
-  const router = useRouter()
   const toast = useToast()
   const [loading, setLoading] = useState(false)
   const [form, setForm] = useState({ email: '', password: '' })
@@ -71,7 +69,7 @@ export default function LoginPage() {
       if (error) throw error
 
       toast.success('Sesión iniciada con éxito.')
-      router.push('/dashboard')
+      window.location.href = '/dashboard'
     } catch (err) {
       let msg = err.message || 'Error al iniciar sesión'
       if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
