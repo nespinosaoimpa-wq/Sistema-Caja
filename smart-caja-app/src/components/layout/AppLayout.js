@@ -205,13 +205,6 @@ export default function AppLayout({ children }) {
   useEffect(() => {
     if (typeof window === 'undefined') return
 
-    // Register Service Worker
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(err => {
-        console.log('SW registration skipped:', err)
-      })
-    }
-
     // Check if already installed in standalone mode
     if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true) {
       setIsAppInstalled(true)
@@ -746,11 +739,10 @@ export default function AppLayout({ children }) {
 
         <nav className="sidebar-nav" style={{ marginTop: 'var(--space-4)' }}>
           {NAV_ITEMS.map((item) => {
-            if (item.featureKey && tenant?.features_config) {
-              if (tenant.features_config[item.featureKey] === false) {
-                return null
-              }
-            } else if (item.onlyForRubros && !item.onlyForRubros.includes(tenant?.business_type)) {
+            if (item.featureKey && tenant?.features_config && tenant.features_config[item.featureKey] === false) {
+              return null
+            }
+            if (item.onlyForRubros && !item.onlyForRubros.includes(tenant?.business_type)) {
               return null
             }
             const isActive = pathname?.startsWith(item.href)
@@ -820,7 +812,7 @@ export default function AppLayout({ children }) {
              </span>
              Soporte WhatsApp
           </a>
-          <button onClick={() => { signOut(); router.push('/login'); }} className="sidebar-nav-item" style={{ width: '100%', textAlign: 'left', marginTop: '4px' }}>
+          <button onClick={async () => { await signOut(); router.push('/login'); }} className="sidebar-nav-item" style={{ width: '100%', textAlign: 'left', marginTop: '4px' }}>
              <span className="icon" style={{ opacity: 0.6, width: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                <LogOut size={18} />
              </span>

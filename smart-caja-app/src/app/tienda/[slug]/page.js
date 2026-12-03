@@ -62,7 +62,6 @@ export default function TiendaPage() {
     customer_email: '',
     customer_address: '',
     delivery_mode: 'pickup',
-    delivery_mode: 'pickup',
     notes: '',
   })
   
@@ -117,7 +116,7 @@ export default function TiendaPage() {
         variant_id: variant?.id || null,
         variant_label: variant ? `${variant.size || ''} ${variant.color || ''}`.trim() : null,
         name: product.name,
-        unit_price: (product.offer_price ? product.offer_price : product.sale_price) + (variant?.extra_price || 0),
+        unit_price: (Number(product.offer_price) || Number(product.sale_price)) + (Number(variant?.extra_price) || 0),
         qty: 1,
         image_url: product.image_url,
       }]
@@ -514,7 +513,7 @@ export default function TiendaPage() {
                   Tu carrito está vacío
                 </div>
               ) : cart.map(item => (
-                <div key={item.product_id} style={{
+                <div key={`${item.product_id}:${item.variant_id || ''}`} style={{
                   display: 'flex', alignItems: 'center', gap: '12px',
                   padding: '12px 0', borderBottom: '1px solid rgba(255,255,255,0.06)',
                 }}>
@@ -696,7 +695,7 @@ export default function TiendaPage() {
               <div>
                 <h3 style={{ fontSize: '1.125rem', fontWeight: 700 }}>{selectedProductForVariant.name}</h3>
                 <div style={{ color: primaryColor, fontWeight: 600, marginTop: '4px' }}>
-                  ${selectedProductForVariant.sale_price.toLocaleString('es-AR')}
+                  ${Number(selectedProductForVariant.offer_price || selectedProductForVariant.sale_price).toLocaleString('es-AR')}
                 </div>
               </div>
               <button onClick={() => setSelectedProductForVariant(null)} style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.5)', cursor: 'pointer', fontSize: '1.25rem' }}>✕</button>
@@ -714,7 +713,11 @@ export default function TiendaPage() {
                 ? variants.find(v => v.size === variantSize && v.color === variantColor)
                 : variantSize && !colorsForSize.length
                   ? variants.find(v => v.size === variantSize)
-                  : null
+                  : !sizes.length && variantColor
+                    ? variants.find(v => v.color === variantColor)
+                    : !sizes.length && !colorsForSize.length
+                      ? variants[0] || null
+                      : null
 
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>

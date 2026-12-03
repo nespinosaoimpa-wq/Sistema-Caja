@@ -29,6 +29,19 @@ export async function GET(request) {
       return Response.json({ error: profileError.message }, { status: 400 })
     }
 
+    // Hide sensitive tenant payment/integration secrets from non-management roles
+    if (profileData?.tenants && profileData.role !== 'owner' && profileData.role !== 'admin') {
+      const sanitizedTenant = { ...profileData.tenants }
+      delete sanitizedTenant.tiendanube_access_token
+      if (sanitizedTenant.theme_config) {
+        const sanitizedTheme = { ...sanitizedTenant.theme_config }
+        delete sanitizedTheme.mp_access_token
+        delete sanitizedTheme.tiendanube_access_token
+        sanitizedTenant.theme_config = sanitizedTheme
+      }
+      profileData.tenants = sanitizedTenant
+    }
+
     return Response.json({ data: profileData })
   } catch (err) {
     console.error('[API Profile] Exception caught:', err)

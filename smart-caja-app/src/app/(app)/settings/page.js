@@ -136,7 +136,7 @@ export default function SettingsPage() {
           ecommerce_whatsapp: tenant.ecommerce_whatsapp || '',
           ecommerce_delivery_modes: tenant.ecommerce_delivery_modes || ['pickup'],
           features_config: tenant.features_config || {},
-          ecommerce_hours: tenant.ecommerce_hours || {
+          ecommerce_hours: tenant.ecommerce_hours || tenant.theme_config?.ecommerce_hours || {
             enabled: false,
             days: {
               monday: { from: '09:00', to: '18:00', closed: false },
@@ -148,7 +148,9 @@ export default function SettingsPage() {
               sunday: { from: '09:00', to: '18:00', closed: true }
             }
           },
-          ecommerce_show_out_of_stock: tenant.ecommerce_show_out_of_stock !== false,
+          ecommerce_show_out_of_stock: tenant.ecommerce_show_out_of_stock !== undefined
+            ? tenant.ecommerce_show_out_of_stock !== false
+            : tenant.theme_config?.ecommerce_show_out_of_stock !== false,
           tiendanube_store_id: tenant.tiendanube_store_id || tenant.theme_config?.tiendanube_store_id || '',
           tiendanube_access_token: tenant.tiendanube_access_token || tenant.theme_config?.tiendanube_access_token || '',
           tiendanube_last_sync: tenant.tiendanube_last_sync || tenant.theme_config?.tiendanube_last_sync || null
@@ -164,7 +166,7 @@ export default function SettingsPage() {
       const params = new URLSearchParams(window.location.search)
       const tabParam = params.get('tab')
       
-      const isSuspended = tenant?.subscription_status === 'suspended' || 
+      const isSuspended = ['suspended', 'cancelled'].includes(tenant?.subscription_status) ||
         (tenant?.subscription_status === 'trial' && tenant?.trial_ends_at && new Date() > new Date(tenant.trial_ends_at))
       
       const timer = setTimeout(() => {
@@ -515,6 +517,8 @@ export default function SettingsPage() {
           tiendanube_store_id: form.tiendanube_store_id,
           tiendanube_access_token: form.tiendanube_access_token,
           tiendanube_last_sync: form.tiendanube_last_sync,
+          ecommerce_hours: form.ecommerce_hours,
+          ecommerce_show_out_of_stock: form.ecommerce_show_out_of_stock,
         }
       }
 
@@ -527,18 +531,17 @@ export default function SettingsPage() {
       if (error) throw error
 
       // Secondary update for optional standalone columns if available in database schema
-      try {
-        await supabase
-          .from('tenants')
-          .update({
-            ecommerce_hours: form.ecommerce_hours,
-            ecommerce_show_out_of_stock: form.ecommerce_show_out_of_stock,
-            tiendanube_store_id: form.tiendanube_store_id,
-            tiendanube_access_token: form.tiendanube_access_token
-          })
-          .eq('id', tenant.id)
-      } catch (e) {
-        console.warn('[Settings Save] Optional columns omitted due to schema cache:', e)
+      const { error: optError } = await supabase
+        .from('tenants')
+        .update({
+          ecommerce_hours: form.ecommerce_hours,
+          ecommerce_show_out_of_stock: form.ecommerce_show_out_of_stock,
+          tiendanube_store_id: form.tiendanube_store_id,
+          tiendanube_access_token: form.tiendanube_access_token
+        })
+        .eq('id', tenant.id)
+      if (optError) {
+        console.warn('[Settings Save] Optional columns omitted due to schema cache:', optError.message)
       }
 
       // Apply CSS variables immediately
@@ -632,7 +635,7 @@ export default function SettingsPage() {
     )
   }
 
-  const isSuspended = tenant?.subscription_status === 'suspended' || 
+  const isSuspended = ['suspended', 'cancelled'].includes(tenant?.subscription_status) ||
     (tenant?.subscription_status === 'trial' && tenant?.trial_ends_at && new Date() > new Date(tenant.trial_ends_at))
 
   const TABS = isSuspended ? [
@@ -875,10 +878,14 @@ export default function SettingsPage() {
                       >
                         <option value="general">Kiosco / Almacén / General</option>
                         <option value="supermercado">Supermercado</option>
+                        <option value="verduleria">Verdulería / Frutería</option>
+                        <option value="carniceria">Carnicería / Fiambrería</option>
+                        <option value="panaderia">Panadería / Pastelería</option>
                         <option value="ropa">Ropa / Indumentaria</option>
                         <option value="lubricentro">Lubricentro</option>
                         <option value="farmacia">Farmacia</option>
                         <option value="ferreteria">Ferretería</option>
+                        <option value="ecommerce">Tienda Online / E-commerce</option>
                         <option value="otro">Otro</option>
                       </select>
                     </div>
@@ -1695,8 +1702,8 @@ export default function SettingsPage() {
 
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                         <div style={{ fontSize: '0.8125rem', color: 'var(--text-muted)' }}>
-                          {tenant?.tiendanube_last_sync ? (
-                            <span>Última sincronización: <strong>{new Date(tenant.tiendanube_last_sync).toLocaleString('es-AR')}</strong></span>
+                          {(tenant?.tiendanube_last_sync || tenant?.theme_config?.tiendanube_last_sync) ? (
+                            <span>Última sincronización: <strong>{new Date(tenant?.tiendanube_last_sync || tenant?.theme_config?.tiendanube_last_sync).toLocaleString('es-AR')}</strong></span>
                           ) : (
                             <span>Aún no se ha realizado ninguna sincronización.</span>
                           )}
@@ -1715,21 +1722,21 @@ export default function SettingsPage() {
                                   tiendanube_access_token: form.tiendanube_access_token
                                 }
 
-                                await supabase
+                                const { error: themeError } = await supabase
                                   .from('tenants')
                                   .update({ theme_config: updatedTheme })
                                   .eq('id', tenant.id)
+                                if (themeError) throw themeError
 
-                                try {
-                                  await supabase
-                                    .from('tenants')
-                                    .update({
-                                      tiendanube_store_id: form.tiendanube_store_id,
-                                      tiendanube_access_token: form.tiendanube_access_token
-                                    })
-                                    .eq('id', tenant.id)
-                                } catch (e) {
-                                  console.warn('[Tiendanube] Saved in theme_config:', e)
+                                const { error: colsError } = await supabase
+                                  .from('tenants')
+                                  .update({
+                                    tiendanube_store_id: form.tiendanube_store_id,
+                                    tiendanube_access_token: form.tiendanube_access_token
+                                  })
+                                  .eq('id', tenant.id)
+                                if (colsError) {
+                                  console.warn('[Tiendanube] Saved in theme_config:', colsError.message)
                                 }
 
                                 toast.success('Credenciales guardadas correctamente')
@@ -3055,10 +3062,10 @@ export default function SettingsPage() {
               <div style={{
                 padding: '24px',
                 background: 
-                  tenant?.subscription_status === 'suspended' ? 'rgba(239, 68, 68, 0.05)' :
+                  ['suspended', 'cancelled'].includes(tenant?.subscription_status) ? 'rgba(239, 68, 68, 0.05)' :
                   tenant?.subscription_status === 'trial' ? 'rgba(245, 158, 11, 0.05)' : 'rgba(16, 185, 129, 0.05)',
                 border: `1px solid ${
-                  tenant?.subscription_status === 'suspended' ? 'rgba(239, 68, 68, 0.2)' :
+                  ['suspended', 'cancelled'].includes(tenant?.subscription_status) ? 'rgba(239, 68, 68, 0.2)' :
                   tenant?.subscription_status === 'trial' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(16, 185, 129, 0.2)'
                 }`,
                 borderRadius: 'var(--radius-xl)',
@@ -3078,7 +3085,7 @@ export default function SettingsPage() {
                       width: '100%',
                       borderRadius: '50%',
                       background: 
-                        tenant?.subscription_status === 'suspended' ? 'var(--color-error)' :
+                        ['suspended', 'cancelled'].includes(tenant?.subscription_status) ? 'var(--color-error)' :
                         tenant?.subscription_status === 'trial' ? '#F59E0B' : 'var(--color-secondary)',
                       opacity: 0.75,
                       animation: 'ping 1.5s cubic-bezier(0, 0, 0.2, 1) infinite'
@@ -3090,7 +3097,7 @@ export default function SettingsPage() {
                       height: '12px',
                       width: '12px',
                       background: 
-                        tenant?.subscription_status === 'suspended' ? 'var(--color-error)' :
+                        ['suspended', 'cancelled'].includes(tenant?.subscription_status) ? 'var(--color-error)' :
                         tenant?.subscription_status === 'trial' ? '#F59E0B' : 'var(--color-secondary)'
                     }} />
                   </div>
@@ -3098,7 +3105,8 @@ export default function SettingsPage() {
                   <div>
                     <h4 style={{ fontSize: '1.125rem', fontWeight: 800, color: '#fff', marginBottom: '4px' }}>
                       {tenant?.subscription_status === 'trial' ? 'Período de Prueba Activo' : 
-                       tenant?.subscription_status === 'suspended' ? 'Suscripción Bloqueada por Pago' : 'Membresía Activa'}
+                       tenant?.subscription_status === 'suspended' ? 'Suscripción Bloqueada por Pago' :
+                       tenant?.subscription_status === 'cancelled' ? 'Suscripción Cancelada' : 'Membresía Activa'}
                     </h4>
                     <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)' }}>
                       Tu negocio está en el plan <strong style={{ textTransform: 'capitalize', color: '#fff' }}>{tenant?.subscription_plan || 'Básico'}</strong>. 

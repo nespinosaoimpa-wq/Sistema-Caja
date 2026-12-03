@@ -30,16 +30,9 @@ export async function updateSession(request) {
       pathname.startsWith('/tienda') ||
       pathname.startsWith('/api/tienda') ||
       pathname.startsWith('/api/leads') ||
-      pathname.startsWith('/api/referrals') ||
-      pathname.startsWith('/api/emails')
+      pathname.startsWith('/api/referrals')
 
-    // 1. Optimize for Next.js Prefetches
-    const isPrefetch = request.headers.get('x-middleware-prefetch') === '1' ||
-                       request.headers.get('purpose') === 'prefetch'
-
-    if (isPrefetch) {
-      return supabaseResponse
-    }
+    // Check auth cookies presence before calling supabase.auth.getUser() (no prefetch bypass)
 
     // 2. Optimize for cookie presence
     const allCookies = request.cookies.getAll()
@@ -114,8 +107,7 @@ export async function updateSession(request) {
       pathname.startsWith('/tienda') ||
       pathname.startsWith('/api/tienda') ||
       pathname.startsWith('/api/leads') ||
-      pathname.startsWith('/api/referrals') ||
-      pathname.startsWith('/api/emails')
+      pathname.startsWith('/api/referrals')
     if (!isPublicRoute) {
       const url = request.nextUrl.clone()
       url.pathname = '/login'

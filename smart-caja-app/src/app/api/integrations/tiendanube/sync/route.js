@@ -10,15 +10,18 @@ export async function POST(request) {
       return NextResponse.json({ error: 'No autorizado' }, { status: 401 })
     }
 
-    // Get current tenant
+    // Get current tenant and enforce owner/admin permissions
     const { data: profile } = await supabase
       .from('profiles')
-      .select('tenant_id')
+      .select('tenant_id, role')
       .eq('id', user.id)
       .single()
 
     if (!profile || !profile.tenant_id) {
       return NextResponse.json({ error: 'Comercio no encontrado' }, { status: 404 })
+    }
+    if (profile.role !== 'owner' && profile.role !== 'admin') {
+      return NextResponse.json({ error: 'No tenés permisos para sincronizar Tiendanube' }, { status: 403 })
     }
 
     const tenantId = profile.tenant_id
@@ -108,26 +111,27 @@ export async function POST(request) {
         }
       }
 
-      // 2. Check if product already exists in Smart Caja (by tiendanube_id or name)
+      // 2. Check if product already exists in Smart Caja (check { error } instead of try/catch)
+      const tnName = tnProduct.name?.es || tnProduct.name?.en || Object.values(tnProduct.name || {})[0] || ''
       let existingProduct = null
-      try {
-        const { data } = await supabase
-          .from('products')
-          .select('id, has_variants')
-          .eq('tenant_id', tenantId)
-          .eq('tiendanube_id', String(tnProduct.id))
-          .maybeSingle()
-        existingProduct = data
-      } catch (e) {
-        // Fallback to name search if tiendanube_id column is missing
-        const tnName = tnProduct.name.es || tnProduct.name.en || Object.values(tnProduct.name)[0] || ''
-        const { data } = await supabase
+      const { data: byTnId, error: byTnIdErr } = await supabase
+        .from('products')
+        .select('id, has_variants')
+        .eq('tenant_id', tenantId)
+        .eq('tiendanube_id', String(tnProduct.id))
+        .maybeSingle()
+
+      if (byTnIdErr) {
+        // Fallback to name search when tiendanube_id column is missing (42703 / PGRST204)
+        const { data: byName } = await supabase
           .from('products')
           .select('id, has_variants')
           .eq('tenant_id', tenantId)
           .eq('name', tnName)
           .maybeSingle()
-        existingProduct = data
+        existingProduct = byName
+      } else {
+        existingProduct = byTnId
       }
 
       const basePrice = parseFloat(tnProduct.variants?.[0]?.price || tnProduct.price || 0)
@@ -160,7 +164,7 @@ export async function POST(request) {
           .update(productPayload)
           .eq('id', existingProduct.id)
 
-        if (updateError && updateError.message?.includes('tiendanube_id')) {
+        if (updateError && (updateError.code === '42703' || updateError.code === 'PGRST204' || updateError.message?.includes('tiendanube_id'))) {
           delete productPayload.tiendanube_id
           const { error: retryError } = await supabase
             .from('products')
@@ -183,7 +187,7 @@ export async function POST(request) {
           .select()
           .single()
 
-        if (insertError && insertError.message?.includes('tiendanube_id')) {
+        if (insertError && (insertError.code === '42703' || insertError.code === 'PGRST204' || insertError.message?.includes('tiendanube_id'))) {
           delete productPayload.tiendanube_id
           const { data: retryProduct, error: retryError } = await supabase
             .from('products')
@@ -207,13 +211,26 @@ export async function POST(request) {
         const hasVariants = tnProduct.variants.length > 1
 
         if (hasVariants) {
-          // Get existing variants for this product to avoid duplicates
-          const { data: existingVariants } = await supabase
+          // Get existing variants (fallback to size/color if tiendanube_id column is missing)
+          let { data: existingVariants, error: existingVarErr } = await supabase
             .from('product_variants')
-            .select('id, tiendanube_id')
+            .select('id, size, color, tiendanube_id')
             .eq('product_id', productId)
 
-          const variantMap = new Map(existingVariants?.map(v => [v.tiendanube_id, v.id]) || [])
+          if (existingVarErr) {
+            const fallbackVars = await supabase
+              .from('product_variants')
+              .select('id, size, color')
+              .eq('product_id', productId)
+            existingVariants = fallbackVars.data
+          }
+
+          const variantMapByTnId = new Map(
+            (existingVariants || []).filter(v => v.tiendanube_id).map(v => [v.tiendanube_id, v.id])
+          )
+          const variantMapByAttrs = new Map(
+            (existingVariants || []).map(v => [`${v.size || ''}::${v.color || ''}`, v.id])
+          )
 
           let totalStock = 0
 
@@ -221,7 +238,7 @@ export async function POST(request) {
             // Map values to size/color
             let size = null
             let color = null
-            
+
             if (tnVariant.values && tnVariant.values.length > 0) {
               const txts = tnVariant.values.map(val => val.es || val.en || Object.values(val)[0] || '')
               if (txts.length === 1) {
@@ -254,18 +271,24 @@ export async function POST(request) {
               is_active: true
             }
 
-            const vId = variantMap.get(String(tnVariant.id))
+            const vId = variantMapByTnId.get(String(tnVariant.id)) || variantMapByAttrs.get(`${size || ''}::${color || ''}`)
             if (vId) {
-              // Update variant
-              await supabase
+              let { error: vUpdErr } = await supabase
                 .from('product_variants')
                 .update(variantPayload)
                 .eq('id', vId)
+              if (vUpdErr && (vUpdErr.code === '42703' || vUpdErr.code === 'PGRST204' || vUpdErr.message?.includes('tiendanube_id'))) {
+                const { tiendanube_id: _omitted, ...safeVariantPayload } = variantPayload
+                await supabase.from('product_variants').update(safeVariantPayload).eq('id', vId)
+              }
             } else {
-              // Insert variant
-              await supabase
+              let { error: vInsErr } = await supabase
                 .from('product_variants')
                 .insert(variantPayload)
+              if (vInsErr && (vInsErr.code === '42703' || vInsErr.code === 'PGRST204' || vInsErr.message?.includes('tiendanube_id'))) {
+                const { tiendanube_id: _omitted, ...safeVariantPayload } = variantPayload
+                await supabase.from('product_variants').insert(safeVariantPayload)
+              }
             }
           }
 

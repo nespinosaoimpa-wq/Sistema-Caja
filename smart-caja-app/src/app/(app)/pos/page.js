@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useAuth } from '@/lib/hooks/useAuth'
 import { useToast } from '@/lib/hooks/useToast'
-import { formatCurrency, formatDateTime, formatDatabaseError } from '@/lib/utils/formatters'
+import { formatCurrency, formatDateTime, formatDatabaseError, parseMoneyInput } from '@/lib/utils/formatters'
 import { 
   Maximize, Minimize, Search, Zap, Edit, Banknote, CreditCard, Landmark, Split, Calendar, 
   ShoppingCart, User, Clock, Trash2, Printer, Package, ArrowLeftRight, CheckCircle,
@@ -39,9 +39,6 @@ export default function POSPage() {
   // Custom states for premium billing
   const [customers, setCustomers] = useState([])
   const [selectedCustomerId, setSelectedCustomerId] = useState('')
-  const [mixedCash, setMixedCash] = useState('')
-  const [mixedCard, setMixedCard] = useState('')
-  const [mixedMP, setMixedMP] = useState('')
 
   // Camera barcode scanner state
   const [showCameraScanner, setShowCameraScanner] = useState(false)
@@ -472,7 +469,9 @@ export default function POSPage() {
     }
 
     setCart(prev => {
-      const existing = prev.find(item => item.id === product.id && (!variant || item.variant_id === variant.id))
+      const targetVariantId = variant?.id || null
+      const cartKey = `${product.id}:${targetVariantId || ''}`
+      const existing = prev.find(item => (item.cartKey || `${item.id}:${item.variant_id || ''}`) === cartKey)
       const unitPrice = variant ? (Number(product.sale_price) + Number(variant.extra_price || 0)) : Number(product.sale_price)
       
       if (existing) {
@@ -486,7 +485,7 @@ export default function POSPage() {
         }
         const subtotal = newQty * unitPrice
         return prev.map(item => 
-          (item.id === product.id && (!variant || item.variant_id === variant.id)) 
+          (item.cartKey || `${item.id}:${item.variant_id || ''}`) === cartKey
             ? { ...item, qty: newQty, rawQty: undefined, subtotal, target_amount: subtotal.toFixed(2) } 
             : item
         )
@@ -502,11 +501,12 @@ export default function POSPage() {
       const subtotal = initialQty * unitPrice
       return [...prev, { 
         ...product, 
+        cartKey,
         qty: initialQty, 
         sale_price: unitPrice, // Overwrite sale_price if variant has extra_price
         subtotal,
         target_amount: subtotal.toFixed(2),
-        variant_id: variant?.id || null,
+        variant_id: targetVariantId,
         variant_label: variant ? `${variant.size || ''} ${variant.color || ''}`.trim() : null,
         variant_stock_quantity: variant ? variant.stock_quantity : null
       }]
@@ -680,9 +680,11 @@ export default function POSPage() {
     }
   }, [addToCart, toast])
 
-  const updateQty = (id, delta) => {
+  const getItemCartKey = (item) => item.cartKey || `${item.id}:${item.variant_id || ''}`
+
+  const updateQty = (cartKey, delta) => {
     setCart(prev => prev.map(item => {
-      if (item.id === id) {
+      if (getItemCartKey(item) === cartKey) {
         const newQty = Math.max(isDecimalProduct(item) ? 0.001 : 1, item.qty + delta)
         const subtotal = newQty * item.sale_price
         return { ...item, qty: newQty, subtotal, target_amount: subtotal.toFixed(2) }
@@ -691,11 +693,11 @@ export default function POSPage() {
     }))
   }
 
-  const updateQtyDirect = (id, value) => {
+  const updateQtyDirect = (cartKey, value) => {
     const cleanStr = String(value).replace(',', '.')
     const numVal = parseFloat(cleanStr)
     setCart(prev => prev.map(item => {
-      if (item.id === id) {
+      if (getItemCartKey(item) === cartKey) {
         if (value === '' || cleanStr.endsWith('.') || isNaN(numVal)) {
           return { ...item, rawQty: value }
         }
@@ -713,9 +715,9 @@ export default function POSPage() {
     }))
   }
 
-  const finalizeQty = (id) => {
+  const finalizeQty = (cartKey) => {
     setCart(prev => prev.map(item => {
-      if (item.id === id) {
+      if (getItemCartKey(item) === cartKey) {
         const cleanStr = typeof item.rawQty === 'string' ? item.rawQty.replace(',', '.') : item.qty
         const numVal = parseFloat(cleanStr)
         const finalQty = (!isNaN(numVal) && numVal > 0) ? numVal : 1
@@ -732,12 +734,11 @@ export default function POSPage() {
     }))
   }
 
-  const updateQtyByAmount = (id, amountStr) => {
-    const cleanStr = String(amountStr).replace(',', '.')
-    const amount = parseFloat(cleanStr)
+  const updateQtyByAmount = (cartKey, amountStr) => {
+    const amount = parseMoneyInput(amountStr)
     setCart(prev => prev.map(item => {
-      if (item.id === id) {
-        if (isNaN(amount) || amount <= 0) {
+      if (getItemCartKey(item) === cartKey) {
+        if (!Number.isFinite(amount) || amount <= 0) {
           return { ...item, target_amount: amountStr, qty: 0, rawQty: undefined, subtotal: 0 }
         }
         const newQty = parseFloat((amount / item.sale_price).toFixed(3))
@@ -747,7 +748,7 @@ export default function POSPage() {
     }))
   }
 
-  const removeFromCart = (id) => setCart(prev => prev.filter(item => item.id !== id))
+  const removeFromCart = (cartKey) => setCart(prev => prev.filter(item => getItemCartKey(item) !== cartKey))
 
   const filteredProducts = products.filter(p => 
     !searchTerm || 
@@ -861,16 +862,27 @@ export default function POSPage() {
     ))
   }
 
-  const cashReceivedNum = parseFloat(cashReceived) || 0
-  const cashChange = cashReceivedNum - finalTotal
+  const cashReceivedTrimmed = String(cashReceived || '').trim()
+  const parsedCashReceived = parseMoneyInput(cashReceivedTrimmed)
+  const cashReceivedNum = cashReceivedTrimmed === ''
+    ? finalTotal
+    : (Number.isFinite(parsedCashReceived) ? parsedCashReceived : 0)
+  const cashChange = Math.max(0, cashReceivedNum - finalTotal)
+
+  const splitCashNum = Number.isFinite(parseMoneyInput(splitCash)) ? parseMoneyInput(splitCash) : 0
+  const splitDebitNum = Number.isFinite(parseMoneyInput(splitDebit)) ? parseMoneyInput(splitDebit) : 0
+  const splitCreditNum = Number.isFinite(parseMoneyInput(splitCredit)) ? parseMoneyInput(splitCredit) : 0
+  const combinedPaidTotal = splitCashNum + splitDebitNum + splitCreditNum
 
   // Build receipt HTML for thermal printer (80mm)
   const buildReceiptHTML = (saleData, items, loadedOrderInfo = null) => {
-    const now = new Date()
-    const dateStr = formatDateTime(now)
+    const receiptDate = saleData.created_at ? new Date(saleData.created_at) : new Date()
+    const dateStr = formatDateTime(receiptDate)
+    const activePayMethod = saleData._displayPaymentMethod || paymentMethod
     const itemsHTML = items.map(item => {
       const unitLabel = item.unit_label || (item.unit_type === 'weight' ? 'kg' : item.unit_type === 'volume' ? 'L' : 'u')
-      const qtyStr = isDecimalProduct(item) ? `${item.qty.toFixed(3)} ${unitLabel}` : `${item.qty} ${unitLabel}`
+      const qtyNum = Number(item.qty || 0)
+      const qtyStr = isDecimalProduct(item) ? `${qtyNum.toFixed(3)} ${unitLabel}` : `${qtyNum} ${unitLabel}`
       return `<tr>
         <td style="text-align:left;padding:2px 0;">${item.name}</td>
         <td style="text-align:center;padding:2px 0;">${qtyStr}</td>
@@ -910,21 +922,12 @@ export default function POSPage() {
     }
 
     let paymentInfo = ''
-    if (paymentMethod === 'cash') {
+    if (activePayMethod === 'cash') {
       paymentInfo = `
         <div style="display:flex;justify-content:space-between;"><span>Recibido:</span><span>${formatCurrency(saleData.cash_received || 0)}</span></div>
         <div style="display:flex;justify-content:space-between;font-weight:bold;"><span>Vuelto:</span><span>${formatCurrency(saleData.cash_change || 0)}</span></div>
       `
-    } else if (paymentMethod === 'mixed') {
-      const details = saleData.payment_details || {}
-      paymentInfo = `
-        <div style="margin-left:8px;font-size:10px;color:#555;">
-          <div style="display:flex;justify-content:space-between;"><span>- Efectivo:</span><span>${formatCurrency(details.cash || 0)}</span></div>
-          <div style="display:flex;justify-content:space-between;"><span>- Tarjeta:</span><span>${formatCurrency(details.card || 0)}</span></div>
-          <div style="display:flex;justify-content:space-between;"><span>- Mercado Pago:</span><span>${formatCurrency(details.mp || 0)}</span></div>
-        </div>
-      `
-    } else if (paymentMethod === 'installment') {
+    } else if (activePayMethod === 'installment') {
       const client = customers.find(c => c.id === selectedCustomerId)
       paymentInfo = `
         <div style="margin-top:4px;border-top:1px solid #000;padding-top:4px;">
@@ -932,13 +935,13 @@ export default function POSPage() {
           <div style="font-weight:bold;">Nuevo Saldo Deudor: ${formatCurrency(client ? (parseFloat(client.balance) || 0) + saleData.total : saleData.total)}</div>
         </div>
       `
-    } else if (paymentMethod === 'debit' || paymentMethod === 'credit') {
+    } else if (activePayMethod === 'debit' || activePayMethod === 'credit') {
       const details = saleData?.payment_details || {}
       paymentInfo = `
         <div style="display:flex;justify-content:space-between;"><span>Tarjeta:</span><span>${details.card_brand || 'N/A'}</span></div>
         <div style="display:flex;justify-content:space-between;"><span>Cupón:</span><span>#${details.voucher_number || 'N/A'}</span></div>
       `
-    } else if (paymentMethod === 'combined') {
+    } else if (activePayMethod === 'combined') {
       const details = saleData?.payment_details || {}
       const splits = details.splits || []
       const splitsHTML = splits.map(s => {
@@ -953,7 +956,9 @@ export default function POSPage() {
       `
     }
 
-    const payMethodLabel = { cash: 'Efectivo', debit: 'Débito', credit: 'Crédito', mixed: 'Mixto', installment: 'Fiado (Cta. Cte.)' }[paymentMethod] || paymentMethod
+    const payMethodLabel = { cash: 'Efectivo', debit: 'Débito', credit: 'Crédito', transfer: 'Transferencia', combined: 'Mixto', mixed: 'Mixto', installment: 'Fiado (Cta. Cte.)' }[activePayMethod] || activePayMethod
+
+    const subtotalVal = saleData.subtotal ?? items.reduce((s, it) => s + Number(it.subtotal || 0), 0)
 
     return `
       <div style="font-family:'Courier New',Courier,monospace;width:72mm;padding:4mm;font-size:12px;color:#000;background:#fff;">
@@ -966,7 +971,7 @@ export default function POSPage() {
         <div style="font-size:11px;margin-bottom:6px;">
           <div>Fecha: ${dateStr}</div>
           <div>Ticket: #${saleData.ticket_number}</div>
-          <div>Cajero: ${profile?.full_name || 'N/A'}</div>
+          <div>Cajero: ${saleData._cashierName || profile?.full_name || 'N/A'}</div>
           <div>Origen: ${loadedOrderInfo ? `Pedido #${loadedOrderInfo.order_number} (${{
             online: 'Tienda Online',
             whatsapp: 'WhatsApp',
@@ -990,7 +995,7 @@ export default function POSPage() {
         <div style="border-top:1px dashed #000;margin:6px 0;"></div>
         ${exchangeHTML}
         <div style="font-size:12px;">
-          <div style="display:flex;justify-content:space-between;"><span>Subtotal:</span><span>${formatCurrency(cartSubtotal)}</span></div>
+          <div style="display:flex;justify-content:space-between;"><span>Subtotal:</span><span>${formatCurrency(subtotalVal)}</span></div>
           ${discountHTML}
           <div style="display:flex;justify-content:space-between;font-size:16px;font-weight:bold;margin:4px 0;"><span>TOTAL:</span><span>${formatCurrency(saleData.total)}</span></div>
         </div>
@@ -1011,8 +1016,12 @@ export default function POSPage() {
   }
 
   const handlePrintReceipt = () => {
-    if (!receiptData) return
+    if (!receiptData?.receiptHTML) return
     const printWindow = window.open('', '_blank', 'width=300,height=600')
+    if (!printWindow) {
+      toast.error('Tu navegador bloqueó la ventana emergente de impresión. Permití los popups para este sitio.')
+      return
+    }
     printWindow.document.write(`
       <html>
         <head>
@@ -1066,14 +1075,21 @@ export default function POSPage() {
     try {
       // eslint-disable-next-line react-hooks/purity
       const ticketNumber = Date.now().toString().slice(-8)
-      const dbPaymentMethod = paymentMethod === 'mixed' ? 'combined' : (paymentMethod === 'transfer' ? 'debit' : paymentMethod)
+      const dbPaymentMethod = paymentMethod === 'transfer' ? 'debit' : paymentMethod
       
       let paymentDetails = {}
-      if (paymentMethod === 'mixed') {
+      if (paymentMethod === 'combined') {
+        const splits = []
+        if (splitCashNum > 0) splits.push({ method: 'cash', amount: splitCashNum })
+        if (splitDebitNum > 0) splits.push({ method: 'debit', amount: splitDebitNum })
+        if (splitCreditNum > 0) splits.push({ method: 'credit', amount: splitCreditNum })
         paymentDetails = {
-          cash: parseFloat(mixedCash) || 0,
-          card: parseFloat(mixedCard) || 0,
-          mp: parseFloat(mixedMP) || 0
+          splits,
+          cash: splitCashNum,
+          debit: splitDebitNum,
+          credit: splitCreditNum,
+          card: splitDebitNum + splitCreditNum,
+          mp: 0
         }
       } else if (paymentMethod === 'debit' || paymentMethod === 'credit') {
         paymentDetails = {
@@ -1126,12 +1142,9 @@ export default function POSPage() {
       if (paymentMethod === 'cash') {
         salePayload.cash_received = cashReceivedNum
         salePayload.cash_change = cashChange
-      } else if (paymentMethod === 'mixed') {
-        const c = parseFloat(mixedCash) || 0
-        const d = parseFloat(mixedCard) || 0
-        const m = parseFloat(mixedMP) || 0
-        salePayload.cash_received = c
-        salePayload.cash_change = Math.max(0, (c + d + m) - finalTotal)
+      } else if (paymentMethod === 'combined') {
+        salePayload.cash_received = splitCashNum
+        salePayload.cash_change = Math.max(0, combinedPaidTotal - finalTotal)
       }
 
       const { data: saleData, error: saleError } = await supabase
@@ -1279,14 +1292,18 @@ export default function POSPage() {
       })
 
       // Show receipt modal
+      const selectedCustomerSnapshot = selectedCustomerId ? customers.find(c => c.id === selectedCustomerId) : null
       setReceiptData({
         ticket_number: ticketNumber,
         saleData,
         items: [...cart],
         total: finalTotal,
         paymentMethod,
-        cashReceived: paymentMethod === 'cash' ? cashReceivedNum : (paymentMethod === 'mixed' ? (parseFloat(mixedCash) || 0) : 0),
-        cashChange: paymentMethod === 'cash' ? cashChange : (paymentMethod === 'mixed' ? Math.max(0, ((parseFloat(mixedCash) || 0) + (parseFloat(mixedCard) || 0) + (parseFloat(mixedMP) || 0)) - finalTotal) : 0),
+        cashReceived: paymentMethod === 'cash' ? cashReceivedNum : (paymentMethod === 'combined' ? splitCashNum : 0),
+        cashChange: paymentMethod === 'cash' ? cashChange : (paymentMethod === 'combined' ? Math.max(0, combinedPaidTotal - finalTotal) : 0),
+        customerName: selectedCustomerSnapshot?.name || null,
+        customerNewBalance: selectedCustomerSnapshot ? ((parseFloat(selectedCustomerSnapshot.balance) || 0) + finalTotal) : null,
+        cashier: profile?.full_name || 'N/A',
         receiptHTML,
         date: new Date()
       })
@@ -1298,9 +1315,9 @@ export default function POSPage() {
       setCashReceived('')
       setDiscountType(null)
       setDiscountValue('')
-      setMixedCash('')
-      setMixedCard('')
-      setMixedMP('')
+      setSplitCash('')
+      setSplitDebit('')
+      setSplitCredit('')
       // Reset exchange state
       setExchangeItems([])
       setExchangeSearch('')
@@ -1320,8 +1337,8 @@ export default function POSPage() {
     if (e) e.preventDefault()
     if (quickSaving) return
 
-    const amount = parseFloat(String(quickAmount).replace(',', '.'))
-    if (!amount || isNaN(amount) || amount <= 0) {
+    const amount = parseMoneyInput(quickAmount)
+    if (!Number.isFinite(amount) || amount <= 0) {
       toast.error('Ingresá un monto válido mayor a 0')
       quickAmountInputRef.current?.focus()
       return
@@ -1423,13 +1440,9 @@ export default function POSPage() {
     }
 
     // Mixed/Combined validation
-    if (paymentMethod === 'mixed') {
-      const c = parseFloat(mixedCash) || 0
-      const d = parseFloat(mixedCard) || 0
-      const m = parseFloat(mixedMP) || 0
-      const totalPaid = c + d + m
-      if (Math.abs(totalPaid - finalTotal) > 0.01 && totalPaid < finalTotal) {
-        toast.error(`El pago mixto ingresado (${formatCurrency(totalPaid)}) no cubre el total de la venta (${formatCurrency(finalTotal)})`)
+    if (paymentMethod === 'combined') {
+      if (combinedPaidTotal + 0.01 < finalTotal) {
+        toast.error(`El pago mixto ingresado (${formatCurrency(combinedPaidTotal)}) no cubre el total de la venta (${formatCurrency(finalTotal)})`)
         return
       }
     }
@@ -1839,7 +1852,7 @@ export default function POSPage() {
                     key={val}
                     type="button"
                     onClick={() => {
-                      const current = parseFloat(String(quickAmount).replace(',', '.')) || 0
+                      const current = parseMoneyInput(quickAmount) || 0
                       setQuickAmount(String(current + val))
                       quickAmountInputRef.current?.focus()
                     }}
@@ -1935,7 +1948,7 @@ export default function POSPage() {
                   ? 'Abrí un turno para cobrar'
                   : quickSaving
                     ? 'Registrando...'
-                    : `Cobrar ${parseFloat(String(quickAmount).replace(',', '.')) > 0 ? formatCurrency(parseFloat(String(quickAmount).replace(',', '.'))) : ''} (Enter) →`}
+                    : `Cobrar ${(() => { const q = parseMoneyInput(quickAmount); return Number.isFinite(q) && q > 0 ? formatCurrency(q) : '' })()} (Enter) →`}
               </button>
             </form>
           </div>
@@ -1994,15 +2007,26 @@ export default function POSPage() {
                         type="button"
                         title="Ver / Imprimir Ticket"
                         onClick={() => {
+                          const items = [{ name: qs.payment_details?.quick_note || 'Venta Rápida (Monto Libre)', qty: 1, sale_price: qs.total, subtotal: qs.total }]
+                          const displayMethod = qs.payment_details?.is_transfer ? 'transfer' : (qs.payment_method || 'cash')
+                          const receiptHTML = buildReceiptHTML({
+                            ...qs,
+                            _displayPaymentMethod: displayMethod,
+                            _cashierName: qs.cashier_name
+                          }, items, null)
                           setReceiptData({
                             ticket_number: qs.ticket_number,
-                            date: formatDateTime(qs.created_at),
-                            items: [{ name: qs.payment_details?.quick_note || 'Venta Rápida (Monto Libre)', qty: 1, sale_price: qs.total, subtotal: qs.total }],
+                            saleData: qs,
+                            date: qs.created_at || new Date(),
+                            items,
                             subtotal: qs.total,
                             discount: 0,
                             total: qs.total,
-                            payment_method: qs.quick_payment_label,
-                            cashier: qs.cashier_name
+                            paymentMethod: displayMethod,
+                            cashReceived: qs.cash_received || qs.total || 0,
+                            cashChange: qs.cash_change || 0,
+                            cashier: qs.cashier_name,
+                            receiptHTML
                           })
                           setShowReceipt(true)
                         }}
@@ -2251,8 +2275,10 @@ export default function POSPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {cart.map(item => (
-                    <tr key={item.id}>
+                  {cart.map(item => {
+                    const cartKey = getItemCartKey(item)
+                    return (
+                    <tr key={cartKey}>
                       <td style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                         <div style={{ width: '36px', height: '36px', borderRadius: '50%', background: 'var(--bg-surface)', border: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0 }}>
                           {item.image_url ? (
@@ -2287,16 +2313,16 @@ export default function POSPage() {
                                   type="text"
                                   inputMode="decimal"
                                   value={item.rawQty !== undefined ? item.rawQty : item.qty}
-                                  onChange={(e) => updateQtyDirect(item.id, e.target.value)}
-                                  onBlur={() => finalizeQty(item.id)}
+                                  onChange={(e) => updateQtyDirect(cartKey, e.target.value)}
+                                  onBlur={() => finalizeQty(cartKey)}
                                   onKeyDown={(e) => {
                                     if (e.key === 'Enter') {
-                                      finalizeQty(item.id)
+                                      finalizeQty(cartKey)
                                       e.target.blur()
                                     } else if (e.key === 't' && item.unit_type === 'weight' && scaleConnected && scaleWeight > 0) {
                                       e.preventDefault()
-                                      updateQtyDirect(item.id, scaleWeight)
-                                      finalizeQty(item.id)
+                                      updateQtyDirect(cartKey, scaleWeight)
+                                      finalizeQty(cartKey)
                                     }
                                   }}
                                   style={{
@@ -2318,7 +2344,7 @@ export default function POSPage() {
                                   inputMode="decimal"
                                   placeholder="Monto $"
                                   value={item.target_amount || ''}
-                                  onChange={(e) => updateQtyByAmount(item.id, e.target.value)}
+                                  onChange={(e) => updateQtyByAmount(cartKey, e.target.value)}
                                   style={{
                                     width: '100%', padding: '4px 6px', textAlign: 'center',
                                     background: 'transparent', border: 'none',
@@ -2330,9 +2356,9 @@ export default function POSPage() {
                             </div>
                           ) : (
                             <div style={{ display: 'flex', alignItems: 'center', background: 'var(--bg-surface)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
-                              <button type="button" onClick={() => updateQty(item.id, -1)} style={{ padding: '4px 10px', color: 'var(--text-secondary)' }}>−</button>
+                              <button type="button" onClick={() => updateQty(cartKey, -1)} style={{ padding: '4px 10px', color: 'var(--text-secondary)' }}>−</button>
                               <span style={{ width: '24px', textAlign: 'center', fontWeight: 600, fontSize: '0.875rem', color: '#fff' }}>{item.qty}</span>
-                              <button type="button" onClick={() => updateQty(item.id, 1)} style={{ padding: '4px 10px', color: 'var(--text-secondary)' }}>+</button>
+                              <button type="button" onClick={() => updateQty(cartKey, 1)} style={{ padding: '4px 10px', color: 'var(--text-secondary)' }}>+</button>
                             </div>
                           )}
                         </div>
@@ -2343,7 +2369,7 @@ export default function POSPage() {
                       <td style={{ textAlign: 'center' }}>
                         <button 
                           type="button"
-                          onClick={() => removeFromCart(item.id)}
+                          onClick={() => removeFromCart(cartKey)}
                           style={{ color: 'var(--color-error)', background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px' }}
                           title="Eliminar producto"
                         >
@@ -2351,7 +2377,8 @@ export default function POSPage() {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    )
+                  })}
                 </tbody>
               </table>
             )}
@@ -2775,59 +2802,6 @@ export default function POSPage() {
               </div>
             )}
 
-            {/* Mixed Payment Details Inputs */}
-            {paymentMethod === 'mixed' && (
-              <div style={{ background: 'var(--bg-surface)', padding: '16px', borderRadius: 'var(--radius-lg)', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '12px', margin: '4px 0' }}>
-                <div style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', marginBottom: '4px' }}>Desglose de Pago Mixto</div>
-                
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ fontSize: '0.875rem', width: '90px', color: 'var(--text-secondary)' }}>💵 Efectivo:</span>
-                  <input
-                    type="number"
-                    min="0"
-                    placeholder="0.00"
-                    value={mixedCash}
-                    onChange={(e) => setMixedCash(e.target.value)}
-                    style={{ flex: 1, background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '6px 10px', color: '#fff', fontSize: '0.875rem', fontWeight: 600 }}
-                  />
-                </div>
-                
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ fontSize: '0.875rem', width: '90px', color: 'var(--text-secondary)' }}>💳 Tarjeta:</span>
-                  <input
-                    type="number"
-                    min="0"
-                    placeholder="0.00"
-                    value={mixedCard}
-                    onChange={(e) => setMixedCard(e.target.value)}
-                    style={{ flex: 1, background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '6px 10px', color: '#fff', fontSize: '0.875rem', fontWeight: 600 }}
-                  />
-                </div>
-                
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ fontSize: '0.875rem', width: '90px', color: 'var(--text-secondary)' }}>📱 MP / QR:</span>
-                  <input
-                    type="number"
-                    min="0"
-                    placeholder="0.00"
-                    value={mixedMP}
-                    onChange={(e) => setMixedMP(e.target.value)}
-                    style={{ flex: 1, background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '6px 10px', color: '#fff', fontSize: '0.875rem', fontWeight: 600 }}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', marginTop: '4px', borderTop: '1px solid var(--border-color)', paddingTop: '8px' }}>
-                  <span style={{ color: 'var(--text-secondary)' }}>Ingresado: {formatCurrency((parseFloat(mixedCash) || 0) + (parseFloat(mixedCard) || 0) + (parseFloat(mixedMP) || 0))}</span>
-                  <span style={{ 
-                    fontWeight: 700, 
-                    color: Math.abs(((parseFloat(mixedCash) || 0) + (parseFloat(mixedCard) || 0) + (parseFloat(mixedMP) || 0)) - finalTotal) < 0.01 ? 'var(--color-secondary)' : 'var(--color-tertiary)' 
-                  }}>
-                    Resta: {formatCurrency(Math.max(0, finalTotal - ((parseFloat(mixedCash) || 0) + (parseFloat(mixedCard) || 0) + (parseFloat(mixedMP) || 0))))}
-                  </span>
-                </div>
-              </div>
-            )}
-
             {/* Payment Method Selector Grid */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', margin: '4px 0' }}>
               {[
@@ -2866,17 +2840,18 @@ export default function POSPage() {
                 <div className="form-input-icon">
                   <span className="input-icon" style={{ color: 'var(--color-secondary)' }}>$</span>
                   <input 
-                    type="number" 
+                    type="text"
+                    inputMode="decimal"
                     className="form-input" 
                     placeholder="Dejar vacío si paga con cambio exacto"
                     value={cashReceived}
-                    onChange={(e) => setCashReceived(e.target.value)}
+                    onChange={(e) => setCashReceived(e.target.value.replace(/[^0-9.,]/g, ''))}
                     style={{ padding: '8px 12px 8px 32px' }}
                   />
                 </div>
-                {cashReceived && parseFloat(cashReceived) >= finalTotal && (
+                {cashReceivedTrimmed && Number.isFinite(parsedCashReceived) && parsedCashReceived >= finalTotal && (
                   <div style={{ marginTop: '8px', fontSize: '0.9375rem', color: 'var(--color-secondary)', fontWeight: 600, textAlign: 'right' }}>
-                    Vuelto a entregar: {formatCurrency(parseFloat(cashReceived) - finalTotal)}
+                    Vuelto a entregar: {formatCurrency(parsedCashReceived - finalTotal)}
                   </div>
                 )}
               </div>
@@ -2891,7 +2866,7 @@ export default function POSPage() {
                   <div style={{ width: '80px', fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>Efectivo</div>
                   <div className="form-input-icon" style={{ flex: 1 }}>
                     <span className="input-icon" style={{ color: 'var(--text-muted)' }}>$</span>
-                    <input type="number" className="form-input" style={{ padding: '8px 8px 8px 32px' }} value={splitCash} onChange={e => setSplitCash(e.target.value)} />
+                    <input type="text" inputMode="decimal" className="form-input" style={{ padding: '8px 8px 8px 32px' }} value={splitCash} onChange={e => setSplitCash(e.target.value.replace(/[^0-9.,]/g, ''))} />
                   </div>
                 </div>
 
@@ -2899,7 +2874,7 @@ export default function POSPage() {
                   <div style={{ width: '80px', fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>Débito</div>
                   <div className="form-input-icon" style={{ flex: 1 }}>
                     <span className="input-icon" style={{ color: 'var(--text-muted)' }}>$</span>
-                    <input type="number" className="form-input" style={{ padding: '8px 8px 8px 32px' }} value={splitDebit} onChange={e => setSplitDebit(e.target.value)} />
+                    <input type="text" inputMode="decimal" className="form-input" style={{ padding: '8px 8px 8px 32px' }} value={splitDebit} onChange={e => setSplitDebit(e.target.value.replace(/[^0-9.,]/g, ''))} />
                   </div>
                 </div>
 
@@ -2907,17 +2882,16 @@ export default function POSPage() {
                   <div style={{ width: '80px', fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>Crédito</div>
                   <div className="form-input-icon" style={{ flex: 1 }}>
                     <span className="input-icon" style={{ color: 'var(--text-muted)' }}>$</span>
-                    <input type="number" className="form-input" style={{ padding: '8px 8px 8px 32px' }} value={splitCredit} onChange={e => setSplitCredit(e.target.value)} />
+                    <input type="text" inputMode="decimal" className="form-input" style={{ padding: '8px 8px 8px 32px' }} value={splitCredit} onChange={e => setSplitCredit(e.target.value.replace(/[^0-9.,]/g, ''))} />
                   </div>
                 </div>
 
                 {(() => {
-                  const sum = Number(splitCash || 0) + Number(splitDebit || 0) + Number(splitCredit || 0)
-                  const diff = finalTotal - sum
+                  const diff = finalTotal - combinedPaidTotal
                   return (
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '8px', fontSize: '0.8125rem', fontWeight: 600, color: Math.abs(diff) < 0.01 ? 'var(--color-secondary)' : 'var(--color-error)' }}>
-                      <span>Ingresado: {formatCurrency(sum)}</span>
-                      {diff > 0 ? <span>Falta: {formatCurrency(diff)}</span> : diff < 0 ? <span>Sobra: {formatCurrency(Math.abs(diff))}</span> : <span>¡Completo!</span>}
+                      <span>Ingresado: {formatCurrency(combinedPaidTotal)}</span>
+                      {diff > 0.01 ? <span>Falta: {formatCurrency(diff)}</span> : diff < -0.01 ? <span>Vuelto: {formatCurrency(Math.abs(diff))}</span> : <span>¡Completo!</span>}
                     </div>
                   )
                 })()}
@@ -3102,7 +3076,7 @@ export default function POSPage() {
                 <div style={{ fontSize: '11px', marginBottom: '8px' }}>
                   <div>Fecha: {formatDateTime(receiptData.date)}</div>
                   <div>Ticket: #{receiptData.ticket_number}</div>
-                  <div>Cajero: {profile?.full_name || 'N/A'}</div>
+                  <div>Cajero: {receiptData.cashier || profile?.full_name || 'N/A'}</div>
                 </div>
                 <div style={{ borderTop: '1px dashed #999', margin: '8px 0' }} />
                 
@@ -3179,7 +3153,7 @@ export default function POSPage() {
                 <div style={{ fontSize: '11px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span>Método:</span>
-                    <span>{{ cash: 'Efectivo', debit: 'Débito', credit: 'Crédito', mixed: 'Mixto', installment: 'Fiado (Cta. Cte.)' }[receiptData.paymentMethod] || receiptData.paymentMethod}</span>
+                    <span>{{ cash: 'Efectivo', debit: 'Débito', credit: 'Crédito', transfer: 'Transferencia', combined: 'Mixto', mixed: 'Mixto', installment: 'Fiado (Cta. Cte.)' }[receiptData.paymentMethod] || receiptData.paymentMethod}</span>
                   </div>
                   {receiptData.paymentMethod === 'cash' && (
                     <>
@@ -3193,20 +3167,31 @@ export default function POSPage() {
                       </div>
                     </>
                   )}
-                  {receiptData.paymentMethod === 'mixed' && (
+                  {(receiptData.paymentMethod === 'combined' || receiptData.paymentMethod === 'mixed') && (
                     <div style={{ marginLeft: '8px', color: '#555', fontSize: '10px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span>- Efectivo:</span>
-                        <span>{formatCurrency(receiptData.saleData?.payment_details?.cash || 0)}</span>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span>- Tarjeta:</span>
-                        <span>{formatCurrency(receiptData.saleData?.payment_details?.card || 0)}</span>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span>- Mercado Pago:</span>
-                        <span>{formatCurrency(receiptData.saleData?.payment_details?.mp || 0)}</span>
-                      </div>
+                      {(receiptData.saleData?.payment_details?.splits || []).length > 0 ? (
+                        receiptData.saleData.payment_details.splits.map((s, idx) => (
+                          <div key={idx} style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span>- {{ cash: 'Efectivo', debit: 'Débito', credit: 'Crédito', transfer: 'Transferencia' }[s.method] || s.method}:</span>
+                            <span>{formatCurrency(s.amount || 0)}</span>
+                          </div>
+                        ))
+                      ) : (
+                        <>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span>- Efectivo:</span>
+                            <span>{formatCurrency(receiptData.saleData?.payment_details?.cash || 0)}</span>
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span>- Tarjeta:</span>
+                            <span>{formatCurrency(receiptData.saleData?.payment_details?.card || 0)}</span>
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span>- Mercado Pago:</span>
+                            <span>{formatCurrency(receiptData.saleData?.payment_details?.mp || 0)}</span>
+                          </div>
+                        </>
+                      )}
                       {receiptData.cashChange > 0 && (
                         <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', color: '#000', fontSize: '11px', marginTop: '2px' }}>
                           <span>Vuelto (Efectivo):</span>
@@ -3217,8 +3202,8 @@ export default function POSPage() {
                   )}
                   {receiptData.paymentMethod === 'installment' && (
                     <div style={{ marginTop: '4px', paddingTop: '4px', borderTop: '1px solid #ccc' }}>
-                      <div>Cliente: {customers.find(c => c.id === selectedCustomerId)?.name || 'Cliente Registrado'}</div>
-                      <div style={{ fontWeight: 'bold' }}>Nuevo Saldo: {formatCurrency(receiptData.total + (parseFloat(customers.find(c => c.id === selectedCustomerId)?.balance) || 0))}</div>
+                      <div>Cliente: {receiptData.customerName || 'Cliente Registrado'}</div>
+                      <div style={{ fontWeight: 'bold' }}>Nuevo Saldo: {formatCurrency(receiptData.customerNewBalance ?? receiptData.total)}</div>
                     </div>
                   )}
                 </div>
@@ -3319,7 +3304,7 @@ export default function POSPage() {
                       Acerque o ingrese tarjeta
                     </div>
                     <div style={{ fontSize: '0.85rem', color: 'var(--color-secondary)', fontWeight: 800 }}>
-                      Monto a cobrar: {formatCurrency(cartTotal)}
+                      Monto a cobrar: {formatCurrency(finalTotal)}
                     </div>
                   </div>
                 </>

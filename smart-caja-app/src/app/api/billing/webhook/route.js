@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { createHmac } from 'crypto'
+import { PLAN_PRICES, isConfiguredSecret } from '@/lib/billing/plans'
+import { createHmac, timingSafeEqual } from 'crypto'
 import * as React from 'react'
 import { Resend } from 'resend'
 import { WelcomeEmail } from '@/emails/WelcomeEmail'
@@ -14,13 +15,15 @@ function getSupabaseAdmin() {
 
 function verifySignature(req, body) {
   const secret = process.env.MERCADOPAGO_WEBHOOK_SECRET
-  if (!secret) return true // Skip if not configured (log warning)
+  if (!isConfiguredSecret(secret)) {
+    // Reject unsigned webhooks in production when secret is configured or missing on production deploys
+    return process.env.NODE_ENV !== 'production'
+  }
 
   const xSignature = req.headers.get('x-signature')
-  const xRequestId = req.headers.get('x-request-id')
+  const xRequestId = req.headers.get('x-request-id') || ''
   if (!xSignature) return false
 
-  // Parse ts and v1 from x-signature header
   const parts = {}
   xSignature.split(',').forEach(part => {
     const [key, val] = part.split('=')
@@ -31,12 +34,14 @@ function verifySignature(req, body) {
   const v1 = parts.v1
   if (!ts || !v1) return false
 
-  // Build the validation string
-  const dataId = body.data?.id || ''
+  const url = new URL(req.url)
+  const dataId = url.searchParams.get('data.id') || body.data?.id || ''
   const manifest = `id:${dataId};request-id:${xRequestId};ts:${ts};`
-  const hmac = createHmac('sha256', secret).update(manifest).digest('hex')
+  const hmacHex = createHmac('sha256', secret).update(manifest).digest('hex')
 
-  return hmac === v1
+  const a = Buffer.from(hmacHex, 'utf8')
+  const b = Buffer.from(v1, 'utf8')
+  return a.length === b.length && timingSafeEqual(a, b)
 }
 
 const STATUS_MAP = {
@@ -61,22 +66,19 @@ export async function POST(req) {
     console.log(`[webhook] Received: type=${body.type} action=${body.action}`)
 
     // Verify HMAC signature
-    if (process.env.MERCADOPAGO_WEBHOOK_SECRET) {
-      const isValid = verifySignature(req, body)
-      if (!isValid) {
-        console.error('[webhook] Invalid signature — rejecting request')
-        return NextResponse.json({ error: 'Firma inválida' }, { status: 401 })
-      }
+    if (!verifySignature(req, body)) {
+      console.error('[webhook] Invalid or missing signature — rejecting request')
+      return NextResponse.json({ error: 'Firma inválida' }, { status: 401 })
     }
 
     const supabaseAdmin = getSupabaseAdmin()
     if (!supabaseAdmin) {
       console.error('[webhook] SUPABASE_SERVICE_ROLE_KEY not configured')
-      return NextResponse.json({ received: true }) // Acknowledge but can't process
+      return NextResponse.json({ received: true })
     }
 
     const mpAccessToken = process.env.MERCADOPAGO_ACCESS_TOKEN
-    if (!mpAccessToken) {
+    if (!isConfiguredSecret(mpAccessToken)) {
       console.error('[webhook] MERCADOPAGO_ACCESS_TOKEN not configured')
       return NextResponse.json({ received: true })
     }
@@ -110,25 +112,17 @@ export async function POST(req) {
       const [tenantId, planId, couponId] = externalRef.split(':')
       const newStatus = STATUS_MAP[mpStatus] || 'trial'
 
-      // Idempotency: check if already processed
-      const { data: existingEvents } = await supabaseAdmin
-        .from('subscription_events')
-        .select('id')
-        .eq('mp_subscription_id', subscriptionId)
-        .eq('status_after', newStatus)
-        .limit(1)
-
-      if (existingEvents && existingEvents.length > 0) {
-        console.log(`[webhook] Already processed subscription ${subscriptionId} → ${newStatus}`)
-        return NextResponse.json({ received: true })
-      }
-
-      // Get current tenant status for audit
+      // Get current tenant status for audit & state check
       const { data: tenant } = await supabaseAdmin
         .from('tenants')
-        .select('name, subscription_status, subscription_plan')
+        .select('name, subscription_status, subscription_plan, mercadopago_subscription_id')
         .eq('id', tenantId)
         .single()
+
+      if (tenant && tenant.subscription_status === newStatus && tenant.mercadopago_subscription_id === subscriptionId) {
+        console.log(`[webhook] Subscription ${subscriptionId} already in status ${newStatus}`)
+        return NextResponse.json({ received: true })
+      }
 
       const statusBefore = tenant?.subscription_status || 'trial'
 
@@ -137,8 +131,8 @@ export async function POST(req) {
         subscription_status: newStatus,
         mercadopago_subscription_id: subscriptionId,
       }
-      // Only change plan if activating
-      if (newStatus === 'active' && planId) {
+      // Only change plan if activating and planId is valid
+      if (newStatus === 'active' && planId && PLAN_PRICES[planId]) {
         updateData.subscription_plan = planId
       }
       if (newStatus === 'active' && couponId) {
@@ -156,7 +150,6 @@ export async function POST(req) {
         console.log(`[webhook] Tenant ${tenantId} updated: ${statusBefore} → ${newStatus}`)
 
         if (newStatus === 'active') {
-          // If a coupon was applied, increment its use count
           if (couponId) {
             const { data: couponData } = await supabaseAdmin
               .from('coupons')
@@ -164,11 +157,11 @@ export async function POST(req) {
               .eq('id', couponId)
               .single()
             if (couponData) {
-              await supabaseAdmin
+              const { error: couponErr } = await supabaseAdmin
                 .from('coupons')
-                .update({ uses_count: couponData.uses_count + 1 })
+                .update({ uses_count: (couponData.uses_count || 0) + 1 })
                 .eq('id', couponId)
-                .catch(err => console.error('[webhook] Failed to update coupon uses count:', err))
+              if (couponErr) console.error('[webhook] Failed to update coupon uses count:', couponErr)
             }
           }
 
@@ -181,20 +174,20 @@ export async function POST(req) {
             .maybeSingle()
 
           if (referral) {
-            await supabaseAdmin
+            const { error: refErr } = await supabaseAdmin
               .from('referrals')
               .update({ status: 'paid', updated_at: new Date().toISOString() })
               .eq('id', referral.id)
-              .catch(err => console.error('[webhook] Failed to update referral status:', err))
+            if (refErr) console.error('[webhook] Failed to update referral status:', refErr)
           }
         }
-        
+
         // Send welcome email if newly active
         if (statusBefore !== 'active' && newStatus === 'active') {
           const userEmail = subscription.payer_email
-          if (userEmail && process.env.RESEND_API_KEY) {
+          if (userEmail && isConfiguredSecret(process.env.RESEND_API_KEY)) {
             await resend.emails.send({
-              from: 'Smart Caja <onboarding@resend.dev>',
+              from: 'Smart Caja <hola@cajasmart.com.ar>',
               to: userEmail,
               subject: '¡Suscripción Activada en Smart Caja!',
               react: React.createElement(WelcomeEmail, { userName: tenant?.name || 'Emprendedor', planName: planId })
@@ -203,8 +196,8 @@ export async function POST(req) {
         }
       }
 
-      // Log audit event
-      await supabaseAdmin.from('subscription_events').insert({
+      // Log audit event safely without PostgrestBuilder .catch()
+      const { error: auditErr } = await supabaseAdmin.from('subscription_events').insert({
         tenant_id: tenantId,
         event_type: `subscription_${mpStatus}`,
         mp_subscription_id: subscriptionId,
@@ -213,7 +206,8 @@ export async function POST(req) {
         status_before: statusBefore,
         status_after: newStatus,
         raw_payload: subscription,
-      }).catch(err => console.warn('[webhook] Audit log failed:', err.message))
+      })
+      if (auditErr) console.warn('[webhook] Audit log failed:', auditErr.message)
     }
 
     // Handle authorized payment events (monthly charge confirmations)
@@ -229,7 +223,6 @@ export async function POST(req) {
           const subscriptionId = payment.preapproval_id
 
           if (subscriptionId) {
-            // Look up tenant by subscription id
             const { data: tenant } = await supabaseAdmin
               .from('tenants')
               .select('id, name, subscription_plan')
@@ -237,30 +230,32 @@ export async function POST(req) {
               .single()
 
             if (tenant) {
-              await supabaseAdmin.from('subscription_events').insert({
+              const isRejected = ['rejected', 'cancelled', 'refunded', 'charged_back'].includes(payment.status)
+              const { error: payLogErr } = await supabaseAdmin.from('subscription_events').insert({
                 tenant_id: tenant.id,
-                event_type: payment.status === 'approved' ? 'payment_approved' : 'payment_rejected',
+                event_type: payment.status === 'approved' ? 'payment_approved' : `payment_${payment.status || 'failed'}`,
                 mp_subscription_id: subscriptionId,
                 mp_payment_id: String(paymentId),
                 plan_id: tenant.subscription_plan,
                 amount: payment.transaction_amount,
                 status_before: 'active',
-                status_after: payment.status === 'approved' ? 'active' : 'suspended',
+                status_after: isRejected ? 'suspended' : 'active',
                 raw_payload: payment,
-              }).catch(err => console.warn('[webhook] Payment audit failed:', err.message))
+              })
+              if (payLogErr) console.warn('[webhook] Payment audit failed:', payLogErr.message)
 
-              // If payment was rejected, suspend the tenant
-              if (payment.status !== 'approved') {
+              // Only suspend tenant on actual payment rejection/cancellation
+              if (isRejected) {
                 await supabaseAdmin
                   .from('tenants')
                   .update({ subscription_status: 'suspended' })
                   .eq('id', tenant.id)
-                console.log(`[webhook] Tenant ${tenant.id} suspended due to failed payment`)
-                
+                console.log(`[webhook] Tenant ${tenant.id} suspended due to failed payment (${payment.status})`)
+
                 const userEmail = payment.payer?.email
-                if (userEmail && process.env.RESEND_API_KEY) {
+                if (userEmail && isConfiguredSecret(process.env.RESEND_API_KEY)) {
                   await resend.emails.send({
-                    from: 'Smart Caja <onboarding@resend.dev>',
+                    from: 'Smart Caja <hola@cajasmart.com.ar>',
                     to: userEmail,
                     subject: 'Problema con tu pago en Smart Caja',
                     react: React.createElement(PaymentFailedEmail, { userName: tenant?.name || 'Emprendedor' })

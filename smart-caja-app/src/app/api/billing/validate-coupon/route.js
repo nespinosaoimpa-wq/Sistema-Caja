@@ -1,37 +1,25 @@
 import { NextResponse } from 'next/server'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { getAuthenticatedContext } from '@/lib/auth/serverAuth'
+import { validateAndApplyCoupon } from '@/lib/billing/plans'
 
 export async function POST(req) {
   try {
-    const { code } = await req.json()
+    const auth = await getAuthenticatedContext()
+    if (auth.error) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
+    }
 
+    const { code } = await req.json()
     if (!code) {
       return NextResponse.json({ error: 'Código de cupón requerido' }, { status: 400 })
     }
 
-    const supabaseAdmin = createAdminClient()
-
-    // Fetch coupon details
-    const { data: coupon, error } = await supabaseAdmin
-      .from('coupons')
-      .select('*')
-      .eq('code', code.trim().toUpperCase())
-      .single()
-
-    if (error || !coupon) {
-      return NextResponse.json({ valid: false, error: 'Cupón no encontrado' }, { status: 404 })
+    const res = await validateAndApplyCoupon(auth.supabaseAdmin, code, 60000)
+    if (res.error) {
+      return NextResponse.json({ valid: false, error: res.error }, { status: res.status || 400 })
     }
 
-    // Check expiration
-    if (coupon.expires_at && new Date(coupon.expires_at) < new Date()) {
-      return NextResponse.json({ valid: false, error: 'El cupón ha expirado' }, { status: 400 })
-    }
-
-    // Check maximum uses
-    if (coupon.max_uses !== null && coupon.uses_count >= coupon.max_uses) {
-      return NextResponse.json({ valid: false, error: 'El cupón ha agotado su límite de usos' }, { status: 400 })
-    }
-
+    const coupon = res.coupon
     return NextResponse.json({
       valid: true,
       coupon: {
@@ -42,7 +30,6 @@ export async function POST(req) {
         duration_months: coupon.duration_months
       }
     })
-
   } catch (error) {
     console.error('[validate-coupon] Error:', error)
     return NextResponse.json({ error: 'Error interno del servidor' }, { status: 500 })

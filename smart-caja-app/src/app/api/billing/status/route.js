@@ -1,19 +1,23 @@
 import { NextResponse } from 'next/server'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { getAuthenticatedContext, requireTenantAccess } from '@/lib/auth/serverAuth'
+import { isConfiguredSecret } from '@/lib/billing/plans'
 
 export async function GET(req) {
   try {
-    const { searchParams } = new URL(req.url)
-    const tenantId = searchParams.get('tenantId')
-
-    if (!tenantId) {
-      return NextResponse.json({ error: 'Tenant ID requerido' }, { status: 400 })
+    const auth = await getAuthenticatedContext()
+    if (auth.error) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
 
-    const mpAccessToken = process.env.MERCADOPAGO_ACCESS_TOKEN
-    const supabaseAdmin = createAdminClient()
+    const { searchParams } = new URL(req.url)
+    const tenantId = searchParams.get('tenantId') || auth.profile?.tenant_id
 
-    const { data: tenant, error } = await supabaseAdmin
+    const access = requireTenantAccess(auth.profile, { tenantId })
+    if (!access.ok) {
+      return NextResponse.json({ error: access.error }, { status: access.status })
+    }
+
+    const { data: tenant, error } = await auth.supabaseAdmin
       .from('tenants')
       .select('subscription_status, subscription_plan, mercadopago_subscription_id')
       .eq('id', tenantId)
@@ -23,14 +27,14 @@ export async function GET(req) {
       return NextResponse.json({ error: 'Tenant no encontrado' }, { status: 404 })
     }
 
-    if (!tenant.mercadopago_subscription_id || tenant.subscription_status === 'trial') {
+    const mpAccessToken = process.env.MERCADOPAGO_ACCESS_TOKEN
+    if (!tenant.mercadopago_subscription_id || tenant.subscription_status === 'trial' || !isConfiguredSecret(mpAccessToken)) {
       return NextResponse.json({
         status: tenant.subscription_status,
         plan: tenant.subscription_plan,
       })
     }
 
-    // Check with MP
     const mpResponse = await fetch(`https://api.mercadopago.com/preapproval/${tenant.mercadopago_subscription_id}`, {
       headers: { 'Authorization': `Bearer ${mpAccessToken}` }
     })
@@ -52,7 +56,6 @@ export async function GET(req) {
       next_payment: subscription.next_payment_date,
       amount: subscription.auto_recurring?.transaction_amount,
     })
-
   } catch (error) {
     console.error('[billing/status] Error:', error)
     return NextResponse.json({ error: 'Error interno' }, { status: 500 })

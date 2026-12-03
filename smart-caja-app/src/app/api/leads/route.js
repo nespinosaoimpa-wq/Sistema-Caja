@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { escapeHtml } from '@/lib/auth/serverAuth'
 import { Resend } from 'resend'
 
 const resendApiKey = process.env.RESEND_API_KEY || ''
@@ -35,14 +36,15 @@ export async function POST(req) {
       }
     }
 
-    // Send email using Resend
-    if (resend) {
+    // Send email using Resend only on new lead registration to avoid duplicate email-bombing
+    if (resend && isNew) {
       try {
         const origin = req.nextUrl.origin
         const downloadUrl = `${origin}/5-formas-dejar-de-perder-plata.pdf`
         const registerUrl = `${origin}/register?coupon=LANZAMIENTO50`
         const supportWhatsapp = `https://wa.me/543425162372?text=Hola%20Smart%20Caja,%20tengo%20una%20consulta%20sobre%20la%20guia%20de%20fugas`
-        
+        const safeName = name ? escapeHtml(name.trim()) : ''
+
         await resend.emails.send({
           from: 'Smart Caja <hola@cajasmart.com.ar>',
           to: [email.trim().toLowerCase()],
@@ -50,7 +52,7 @@ export async function POST(req) {
           html: `
             <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; color: #1e293b; line-height: 1.6;">
               <div style="text-align: center; margin-bottom: 30px;">
-                <h1 style="color: #7c3aed; font-size: 24px; margin-bottom: 8px;">¡Hola${name ? ' ' + name : ''}!</h1>
+                <h1 style="color: #7c3aed; font-size: 24px; margin-bottom: 8px;">¡Hola${safeName ? ' ' + safeName : ''}!</h1>
                 <p style="font-size: 16px; color: #64748b; margin: 0;">Gracias por interesarte en mejorar el control de tu negocio.</p>
               </div>
               

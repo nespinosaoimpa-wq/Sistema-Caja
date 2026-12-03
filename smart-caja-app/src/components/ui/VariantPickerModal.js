@@ -74,7 +74,11 @@ export default function VariantPickerModal({ isOpen, product, onSelect, onClose 
     ? variants.find(v => v.size === selectedSize && v.color === selectedColor)
     : selectedSize && !colorsForSize.length
       ? variants.find(v => v.size === selectedSize)
-      : null
+      : !sizes.length && selectedColor
+        ? variants.find(v => v.color === selectedColor)
+        : !sizes.length && !colorsForSize.length
+          ? variants[0] || null
+          : null
 
   const handleConfirm = () => {
     if (!selectedVariant) return

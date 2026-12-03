@@ -259,3 +259,55 @@ export function formatDatabaseError(error, defaultMsg = 'Ocurrió un error en la
 
   return msg || defaultMsg
 }
+
+/**
+ * Parses money / currency strings typed in Argentine or standard numeric notation.
+ * Examples:
+ * - "70.000" -> 70000
+ * - "900.000" -> 900000
+ * - "1.250.000,50" -> 1250000.5
+ * - "70000,5" -> 70000.5
+ * - "70000.50" -> 70000.5
+ */
+export function parseMoneyInput(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN
+  if (raw === null || raw === undefined) return NaN
+
+  const cleaned = String(raw).trim().replace(/[\s$]/g, '')
+  if (!cleaned) return NaN
+
+  // Reject characters other than digits, dot, comma, leading minus
+  if (!/^-?[\d.,]+$/.test(cleaned)) return NaN
+
+  let normalized = cleaned
+  const hasDot = cleaned.includes('.')
+  const hasComma = cleaned.includes(',')
+
+  if (hasDot && hasComma) {
+    // Compare last separator position to determine decimal mark
+    if (cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')) {
+      normalized = cleaned.replace(/\./g, '').replace(',', '.')
+    } else {
+      normalized = cleaned.replace(/,/g, '')
+    }
+  } else if (hasComma) {
+    const commaParts = cleaned.split(',')
+    if (commaParts.length > 2) {
+      normalized = cleaned.replace(/,/g, '')
+    } else {
+      normalized = cleaned.replace(',', '.')
+    }
+  } else if (hasDot) {
+    const dotParts = cleaned.split('.')
+    if (dotParts.length > 2) {
+      // Multiple dots are definitely thousands separators (e.g. "1.000.000")
+      normalized = cleaned.replace(/\./g, '')
+    } else if (dotParts.length === 2 && /^\d{3}$/.test(dotParts[1]) && dotParts[0] !== '0') {
+      // Argentine convention: single dot followed by 3 digits like "70.000" or "900.000" = thousands
+      normalized = cleaned.replace('.', '')
+    }
+  }
+
+  const parsed = Number(normalized)
+  return Number.isFinite(parsed) ? parsed : NaN
+}

@@ -15,7 +15,7 @@ export async function GET(request, { params }) {
       .eq('slug', slug)
       .maybeSingle()
 
-    if (tenantError && (tenantError.message?.includes('ecommerce_hours') || tenantError.code === '42703')) {
+    if (tenantError && (tenantError.code === '42703' || tenantError.code === 'PGRST204' || tenantError.message?.includes('ecommerce_hours'))) {
       const fallbackRes = await supabase
         .from('tenants')
         .select('id, name, slug, business_type, logo_url, ecommerce_enabled, ecommerce_description, ecommerce_banner, ecommerce_delivery_modes, theme_config')
@@ -33,6 +33,10 @@ export async function GET(request, { params }) {
       return NextResponse.json({ error: 'Esta tienda no está disponible' }, { status: 403 })
     }
 
+    const showOutOfStock = tenant.ecommerce_show_out_of_stock !== undefined
+      ? tenant.ecommerce_show_out_of_stock
+      : tenant.theme_config?.ecommerce_show_out_of_stock
+
     // Get public products
     let query = supabase
       .from('products')
@@ -46,13 +50,13 @@ export async function GET(request, { params }) {
       .eq('is_active', true)
       .eq('show_in_store', true)
 
-    if (tenant.ecommerce_show_out_of_stock === false) {
+    if (showOutOfStock === false) {
       query = query.gt('stock_quantity', 0)
     }
 
     let { data: products, error: productsError } = await query.order('name')
 
-    if (productsError && productsError.message?.includes('offer_price')) {
+    if (productsError && (productsError.code === '42703' || productsError.code === 'PGRST204' || productsError.message?.includes('offer_price'))) {
       let fallbackQuery = supabase
         .from('products')
         .select(`
@@ -65,7 +69,7 @@ export async function GET(request, { params }) {
         .eq('is_active', true)
         .eq('show_in_store', true)
 
-      if (tenant.ecommerce_show_out_of_stock === false) {
+      if (showOutOfStock === false) {
         fallbackQuery = fallbackQuery.gt('stock_quantity', 0)
       }
 
@@ -87,8 +91,8 @@ export async function GET(request, { params }) {
         ecommerce_banner: tenant.ecommerce_banner,
         ecommerce_delivery_modes: tenant.ecommerce_delivery_modes || ['pickup'],
         primary_color: tenant.theme_config?.primary_color || '#7C3AED',
-        ecommerce_hours: tenant.ecommerce_hours,
-        ecommerce_show_out_of_stock: tenant.ecommerce_show_out_of_stock,
+        ecommerce_hours: tenant.ecommerce_hours || tenant.theme_config?.ecommerce_hours || null,
+        ecommerce_show_out_of_stock: showOutOfStock !== false,
       },
       products: products || [],
     })

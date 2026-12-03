@@ -1,15 +1,28 @@
 import { NextResponse } from 'next/server'
 import { Resend } from 'resend'
+import { timingSafeEqual } from 'crypto'
 
 const resendApiKey = process.env.RESEND_API_KEY || ''
 const resend = resendApiKey ? new Resend(resendApiKey) : null
 
-const AUTH_TOKEN = 'sc_secure_mail_trigger_token_2026_9b8a7c'
+function tokensMatch(providedHeader, expectedSecret) {
+  if (!providedHeader || !expectedSecret) return false
+  const expected = `Bearer ${expectedSecret}`
+  const a = Buffer.from(providedHeader, 'utf8')
+  const b = Buffer.from(expected, 'utf8')
+  if (a.length !== b.length) return false
+  return timingSafeEqual(a, b)
+}
 
 export async function POST(req) {
   try {
+    const emailSecret = process.env.INTERNAL_EMAIL_API_TOKEN
+    if (!emailSecret) {
+      return NextResponse.json({ error: 'Servicio de email interno no configurado' }, { status: 503 })
+    }
+
     const authHeader = req.headers.get('authorization')
-    if (!authHeader || authHeader !== `Bearer ${AUTH_TOKEN}`) {
+    if (!tokensMatch(authHeader, emailSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 

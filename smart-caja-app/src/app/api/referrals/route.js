@@ -70,12 +70,29 @@ export async function GET(request) {
 
 export async function POST(request) {
   try {
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+
+    if (authError || !user) {
+      return Response.json({ error: 'No autenticado' }, { status: 401 })
+    }
+
     const { referrer_tenant_id, referred_tenant_id } = await request.json()
     if (!referrer_tenant_id || !referred_tenant_id) {
       return Response.json({ error: 'Faltan parámetros' }, { status: 400 })
     }
 
     const supabaseAdmin = createAdminClient()
+
+    const { data: profile } = await supabaseAdmin
+      .from('profiles')
+      .select('tenant_id, role')
+      .eq('id', user.id)
+      .maybeSingle()
+
+    if (!profile || profile.tenant_id !== referred_tenant_id || profile.role !== 'owner') {
+      return Response.json({ error: 'Acceso denegado para registrar este referido' }, { status: 403 })
+    }
 
     const { error } = await supabaseAdmin
       .from('referrals')

@@ -295,36 +295,8 @@ export default function ExpressPage() {
         }
       }
 
-      // 3. Deduct stock for inventory products in cart
-      for (const item of cart) {
-        if (item.product_id) {
-          // Standard stock deduction using products table
-          const prod = products.find(p => p.id === item.product_id)
-          if (prod && prod.control_stock !== false) {
-            const { error: stockError } = await supabase
-              .from('products')
-              .update({ stock_quantity: (parseFloat(prod.stock_quantity) || 0) - item.qty })
-              .eq('id', item.product_id)
-            if (stockError) throw stockError
-
-            // Record stock movement
-            await supabase
-              .from('stock_movements')
-              .insert({
-                tenant_id: tenant.id,
-                product_id: item.product_id,
-                type: 'sale',
-                quantity_change: -item.qty,
-                stock_before: parseFloat(prod.stock_quantity) || 0,
-                stock_after: (parseFloat(prod.stock_quantity) || 0) - item.qty,
-                notes: `Venta Servicio Rápido #${quickServ.id.substring(0, 8)}`,
-                user_id: profile.id
-              })
-          }
-        }
-      }
-
-      // 4. Generate sequential ticket number
+      // 3. El descuento de stock de sale_items se realiza automáticamente mediante el trigger en la DB (fn_deduct_stock_on_sale).
+      // Generate sequential ticket number
       const { data: ticketNum } = await supabase.rpc('generate_ticket_number', { p_tenant_id: tenant.id })
       const ticketNumber = ticketNum || Math.random().toString(36).substring(2, 10).toUpperCase()
 
@@ -396,6 +368,7 @@ export default function ExpressPage() {
       // Save receipt data for modal/print
       setReceiptData({
         ticket_number: ticketNumber,
+        items: [...cart],
         subtotal: cartSubtotal,
         discount: discountAmount,
         total: cartTotal,
@@ -430,6 +403,10 @@ export default function ExpressPage() {
   const printReceipt = () => {
     if (!receiptData) return
     const printWindow = window.open('', '_blank', 'width=320,height=500')
+    if (!printWindow) {
+      toast.error('Tu navegador bloqueó la ventana emergente de impresión. Permití los popups para este sitio.')
+      return
+    }
     const now = new Date()
     printWindow.document.write(`
       <html><head><title>Ticket #${receiptData.ticket_number}</title>
@@ -458,7 +435,7 @@ export default function ExpressPage() {
             </tr>
           </thead>
           <tbody>
-            ${cart.map(i => `
+            ${(receiptData.items || []).map(i => `
               <tr>
                 <td style="text-align:left;">${i.label}</td>
                 <td style="text-align:center;">${i.qty}</td>

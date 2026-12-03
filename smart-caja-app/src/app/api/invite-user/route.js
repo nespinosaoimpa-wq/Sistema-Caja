@@ -29,18 +29,40 @@ export async function POST(request) {
       return Response.json({ error: 'No se encontró el perfil del invitador' }, { status: 403 })
     }
 
-    // Solo dueños o administradores pueden invitar
-    if (inviterProfile.role !== 'owner' && inviterProfile.role !== 'admin') {
+    const inviterRole = inviterProfile.role
+    if (inviterRole !== 'owner' && inviterRole !== 'admin') {
       return Response.json({ error: 'No tienes permisos para invitar colaboradores' }, { status: 403 })
+    }
+
+    const ALLOWED_ROLES = inviterRole === 'owner'
+      ? ['owner', 'admin', 'cashier', 'mechanic']
+      : ['cashier', 'mechanic']
+
+    if (!ALLOWED_ROLES.includes(role)) {
+      return Response.json({ error: 'Rol no permitido para tu nivel de acceso' }, { status: 403 })
     }
 
     const tenantId = inviterProfile.tenant_id
     const emailNormalized = email.trim().toLowerCase()
 
-    // Contraseña asignada: la que ingresó el dueño o una automática fácil
-    const assignedPassword = password && password.trim().length >= 6 
-      ? password.trim() 
-      : `caja${Math.floor(1000 + Math.random() * 9000)}`
+    // Verificar que la sucursal pertenezca al mismo comercio si se indicó
+    if (branchId) {
+      const { data: branchRow } = await supabaseAdmin
+        .from('branches')
+        .select('id')
+        .eq('id', branchId)
+        .eq('tenant_id', tenantId)
+        .maybeSingle()
+
+      if (!branchRow) {
+        return Response.json({ error: 'Sucursal inválida para este comercio' }, { status: 400 })
+      }
+    }
+
+    // Contraseña asignada: la que ingresó el dueño o aleatoria alfanumérica
+    const assignedPassword = password && password.trim().length >= 6
+      ? password.trim()
+      : `Caja#${Math.random().toString(36).slice(-6)}${Math.floor(10 + Math.random() * 89)}`
 
     // A. Verificar si el usuario ya existe en la tabla profiles
     const { data: existingProfile } = await supabaseAdmin
@@ -50,68 +72,44 @@ export async function POST(request) {
       .maybeSingle()
 
     if (existingProfile) {
-      if (existingProfile.tenant_id === tenantId) {
-        // Mismo comercio: actualizar datos y credenciales
-        await supabaseAdmin
-          .from('profiles')
-          .update({
-            full_name,
-            role,
-            is_active: true,
-            branch_id: branchId
-          })
-          .eq('id', existingProfile.id)
-
-        await supabaseAdmin.auth.admin.updateUserById(existingProfile.id, {
-          password: assignedPassword,
-          email_confirm: true,
-          user_metadata: { full_name, tenant_id: tenantId, role }
-        })
-
+      if (existingProfile.tenant_id !== tenantId) {
         return Response.json({
-          success: true,
-          method: 'existing_member_updated',
-          email: emailNormalized,
-          password: assignedPassword,
-          message: 'Colaborador actualizado con éxito. Ya puede iniciar sesión con la nueva contraseña.'
-        })
-      } else {
-        // En otro comercio: si es owner, no permitir degradación
-        if (existingProfile.role === 'owner') {
-          return Response.json({
-            error: 'El correo electrónico ya está registrado como dueño de otro comercio y no puede ser invitado como colaborador.'
-          }, { status: 400 })
-        }
-
-        // Si es cajero o empleado en otro comercio, transferir
-        await supabaseAdmin
-          .from('profiles')
-          .update({
-            tenant_id: tenantId,
-            full_name,
-            role,
-            is_active: true,
-            branch_id: branchId
-          })
-          .eq('id', existingProfile.id)
-
-        await supabaseAdmin.auth.admin.updateUserById(existingProfile.id, {
-          password: assignedPassword,
-          email_confirm: true,
-          user_metadata: { full_name, tenant_id: tenantId, role }
-        })
-
-        return Response.json({
-          success: true,
-          method: 'existing_member_transferred',
-          email: emailNormalized,
-          password: assignedPassword,
-          message: `El colaborador con email ${emailNormalized} ha sido transferido a tu comercio.`
-        })
+          error: 'Este correo electrónico ya pertenece a otro comercio en el sistema.'
+        }, { status: 400 })
       }
+
+      // Mismo comercio: impedir que un admin degrade/reseteé a un owner
+      if (existingProfile.role === 'owner' && inviterRole !== 'owner') {
+        return Response.json({ error: 'Solo el dueño puede modificar al dueño.' }, { status: 403 })
+      }
+
+      await supabaseAdmin
+        .from('profiles')
+        .update({
+          full_name,
+          role,
+          is_active: true,
+          branch_id: branchId
+        })
+        .eq('id', existingProfile.id)
+        .eq('tenant_id', tenantId)
+
+      await supabaseAdmin.auth.admin.updateUserById(existingProfile.id, {
+        password: assignedPassword,
+        email_confirm: true,
+        user_metadata: { full_name, tenant_id: tenantId, role }
+      })
+
+      return Response.json({
+        success: true,
+        method: 'existing_member_updated',
+        email: emailNormalized,
+        password: assignedPassword,
+        message: 'Colaborador actualizado con éxito. Ya puede iniciar sesión con la nueva contraseña.'
+      })
     }
 
-    // B. Crear el usuario directamente con contraseña activa y confirmada
+    // B. Crear el usuario directamente con contraseña activa y confirmada (sin sobrescribir usuarios externos)
     const { data: createdAuthUser, error: createAuthError } = await supabaseAdmin.auth.admin.createUser({
       email: emailNormalized,
       password: assignedPassword,
@@ -119,35 +117,18 @@ export async function POST(request) {
       user_metadata: { full_name, tenant_id: tenantId, role }
     })
 
-    let userId = createdAuthUser?.user?.id
-
     if (createAuthError) {
-      // Si ya existía en auth.users pero no en profiles:
       if (createAuthError.message?.toLowerCase().includes('already') || createAuthError.message?.toLowerCase().includes('registered')) {
-        let page = 1
-        let foundUser = null
-        while (true) {
-          const { data: { users } } = await supabaseAdmin.auth.admin.listUsers({ page, perPage: 100 })
-          if (!users || users.length === 0) break
-          foundUser = users.find(u => u.email?.toLowerCase() === emailNormalized)
-          if (foundUser) break
-          if (users.length < 100) break
-          page++
-        }
-
-        if (foundUser) {
-          userId = foundUser.id
-          await supabaseAdmin.auth.admin.updateUserById(userId, {
-            password: assignedPassword,
-            email_confirm: true,
-            user_metadata: { full_name, tenant_id: tenantId, role }
-          })
-        } else {
-          return Response.json({ error: createAuthError.message }, { status: 400 })
-        }
-      } else {
-        return Response.json({ error: createAuthError.message }, { status: 400 })
+        return Response.json({
+          error: 'Ese correo ya posee una cuenta registrada en autenticación. Pedile al usuario que use otro email.'
+        }, { status: 400 })
       }
+      return Response.json({ error: createAuthError.message }, { status: 400 })
+    }
+
+    const userId = createdAuthUser?.user?.id
+    if (!userId) {
+      return Response.json({ error: 'No se pudo obtener el usuario creado.' }, { status: 500 })
     }
 
     // C. Asegurar que el perfil exista en la tabla profiles
