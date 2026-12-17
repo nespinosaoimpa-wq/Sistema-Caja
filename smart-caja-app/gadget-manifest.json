@@ -1,0 +1,83 @@
+{
+  "name": "SmartCaja",
+  "domainPrompt": "Copiloto operativo de SmartCaja (punto de venta POS, inventario, ventas, clientes, gastos, turnos de caja, pedidos y sucursales). Ayudás al operador a navegar rápido y gestionar el negocio.",
+  "baseUrl": "https://www.agadget.com.ar",
+  "allowedOrigins": [
+    "http://localhost:3000",
+    "http://localhost:3001",
+    "https://sistema-caja-delta.vercel.app"
+  ],
+  "menus": [
+    {
+      "id": "dashboard",
+      "label": "Panel Principal",
+      "route": "/dashboard",
+      "description": "Resumen general de caja, ventas y métricas del día.",
+      "keywords": ["inicio", "panel", "resumen", "dashboard"]
+    },
+    {
+      "id": "pos",
+      "label": "Punto de Venta (POS)",
+      "route": "/pos",
+      "description": "Pantalla de cobro rápido y facturación en caja.",
+      "keywords": ["pos", "caja", "cobrar", "vender", "facturar"]
+    },
+    {
+      "id": "inventory",
+      "label": "Inventario / Stock",
+      "route": "/inventory",
+      "description": "Productos, precios, stock y alertas de faltantes.",
+      "keywords": ["stock", "inventario", "productos", "precios"]
+    },
+    {
+      "id": "sales",
+      "label": "Historial de Ventas",
+      "route": "/sales",
+      "description": "Listado de ventas realizadas y comprobantes.",
+      "keywords": ["ventas", "tickets", "facturas"]
+    },
+    {
+      "id": "customers",
+      "label": "Clientes",
+      "route": "/customers",
+      "description": "Base de clientes, cuentas corrientes y contacto.",
+      "keywords": ["clientes", "fiado", "cuenta corriente"]
+    },
+    {
+      "id": "expenses",
+      "label": "Gastos",
+      "route": "/expenses",
+      "description": "Registro de egresos y gastos operativos.",
+      "keywords": ["gastos", "egresos", "pagos"]
+    },
+    {
+      "id": "shifts",
+      "label": "Turnos de Caja",
+      "route": "/shifts",
+      "description": "Apertura, cierre y arqueo de turnos.",
+      "keywords": ["turnos", "arqueo", "cierre de caja"]
+    },
+    {
+      "id": "orders",
+      "label": "Pedidos",
+      "route": "/orders",
+      "description": "Gestión de pedidos y entregas.",
+      "keywords": ["pedidos", "ordenes", "entregas"]
+    },
+    {
+      "id": "analytics",
+      "label": "Analíticas",
+      "route": "/analytics",
+      "description": "Gráficos y reportes de rentabilidad.",
+      "keywords": ["reportes", "estadisticas", "analiticas"]
+    },
+    {
+      "id": "settings",
+      "label": "Configuración",
+      "route": "/settings",
+      "description": "Ajustes generales del sistema.",
+      "keywords": ["ajustes", "configuracion"]
+    }
+  ],
+  "tools": []
+}
