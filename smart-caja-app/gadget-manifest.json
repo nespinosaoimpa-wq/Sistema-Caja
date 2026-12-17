@@ -82,16 +82,17 @@
   "tools": [
     {
       "name": "create_product",
-      "description": "Crea un nuevo producto en el inventario de SmartCaja.",
+      "description": "Crea un nuevo producto en el inventario de SmartCaja",
       "method": "POST",
-      "endpoint": "https://sistema-caja-delta.vercel.app/api/gadget/create-product",
-      "parameters": {
+      "path": "/api/gadget/create-product",
+      "riskLevel": "write_confirm",
+      "inputSchema": {
         "type": "object",
         "properties": {
           "name": { "type": "string", "description": "Nombre del producto" },
           "price": { "type": "number", "description": "Precio de venta" },
+          "cost": { "type": "number", "description": "Costo unitario" },
           "stock": { "type": "number", "description": "Stock inicial" },
-          "cost": { "type": "number", "description": "Costo del producto" },
           "sku": { "type": "string", "description": "Código SKU" },
           "category": { "type": "string", "description": "Categoría" }
         },
@@ -100,10 +101,11 @@
     },
     {
       "name": "update_stock",
-      "description": "Actualiza el stock de un producto existente (absoluto o delta).",
+      "description": "Actualiza el stock de un producto existente (absoluto o delta)",
       "method": "POST",
-      "endpoint": "https://sistema-caja-delta.vercel.app/api/gadget/update-stock",
-      "parameters": {
+      "path": "/api/gadget/update-stock",
+      "riskLevel": "write_confirm",
+      "inputSchema": {
         "type": "object",
         "properties": {
           "product_id": { "type": "string", "description": "ID del producto" },
@@ -115,10 +117,11 @@
     },
     {
       "name": "create_expense",
-      "description": "Registra un gasto operativo en SmartCaja.",
+      "description": "Registra un gasto operativo en SmartCaja",
       "method": "POST",
-      "endpoint": "https://sistema-caja-delta.vercel.app/api/gadget/create-expense",
-      "parameters": {
+      "path": "/api/gadget/create-expense",
+      "riskLevel": "write_confirm",
+      "inputSchema": {
         "type": "object",
         "properties": {
           "description": { "type": "string", "description": "Descripción del gasto" },
@@ -131,10 +134,11 @@
     },
     {
       "name": "create_sale",
-      "description": "Registra una venta en SmartCaja.",
+      "description": "Registra una venta en SmartCaja",
       "method": "POST",
-      "endpoint": "https://sistema-caja-delta.vercel.app/api/gadget/create-sale",
-      "parameters": {
+      "path": "/api/gadget/create-sale",
+      "riskLevel": "write_confirm",
+      "inputSchema": {
         "type": "object",
         "properties": {
           "total": { "type": "number", "description": "Monto total de la venta" },
